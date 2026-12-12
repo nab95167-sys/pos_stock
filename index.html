@@ -8,7 +8,7 @@
   <!-- Security Headers & Content Security Policy (CSP) -->
   <meta http-equiv="X-Content-Type-Options" content="nosniff">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://api.telegram.org;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://api.telegram.org; object-src 'none'; base-uri 'self'; form-action 'self';">
 
   <!-- Modern Google Fonts for Khmer & English -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -78,7 +78,7 @@
         </div>
 
         <!-- Interactive Login Form -->
-        <form id="pos-login-form" onsubmit="return false;" class="tdk-form-body">
+        <form id="pos-login-form" class="tdk-form-body">
           
           <!-- Username / Email Field -->
           <div class="tdk-input-group">

@@ -21,34 +21,59 @@
  * ============================================================================
  */
 
-function doGet(e) {
-  var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'ping';
-  var scriptProps = PropertiesService.getScriptProperties();
-  var storedToken = scriptProps.getProperty('POS_SYNC_TOKEN') || 'CPPOS_SECURE_TOKEN_2026';
-  var clientToken = e && e.parameter && e.parameter.token;
-
-  if (action !== 'ping' && (!clientToken || clientToken !== storedToken)) {
-    return createJsonResponse({
-      success: false,
-      code: 401,
-      message: 'Unauthorized: Security token mismatch or missing. (កូដសម្ងាត់សន្តិសុខមិនត្រឹមត្រូវ)'
-    });
+function constantTimeEquals(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
+  return diff === 0;
+}
 
-  var result = {
+/**
+ * Neutralize Spreadsheet Formula Injection (=, +, -, @, tab, CR) while preserving Khmer Unicode.
+ */
+function sanitizeCell(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  var str = String(val);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return "'" + str;
+  }
+  return str;
+}
+
+function sanitizeRow(row) {
+  return (row || []).map(sanitizeCell);
+}
+
+function getConfiguredSyncToken() {
+  var scriptProps = PropertiesService.getScriptProperties();
+  var storedToken = (scriptProps.getProperty('POS_SYNC_TOKEN') || '').trim();
+  // Fail closed: require at least a 32-character secret stored in Script Properties (no hardcoded fallback)
+  if (!storedToken || storedToken.length < 32) {
+    return null;
+  }
+  return storedToken;
+}
+
+function doGet(e) {
+  // Never accept authentication tokens in URL query parameters.
+  return createJsonResponse({
     status: 'ok',
     app: 'Cambodia Print & Frame POS Sync Bridge',
-    time: new Date().toISOString(),
-    action: action,
-    authenticated: clientToken === storedToken
-  };
-  return createJsonResponse(result);
+    time: new Date().toISOString()
+  });
 }
 
 function doPost(e) {
   try {
     if (!e || !e.postData || !e.postData.contents) {
-      return createJsonResponse({ success: false, message: 'No post data payload received' });
+      return createJsonResponse({ success: false, code: 400, message: 'No post data payload received' });
+    }
+    if (e.postData.contents.length > 5 * 1024 * 1024) {
+      return createJsonResponse({ success: false, code: 413, message: 'Payload exceeds maximum allowed size' });
     }
 
     var data = JSON.parse(e.postData.contents);
@@ -56,23 +81,26 @@ function doPost(e) {
     var payload = data.payload || {};
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
-    // --- DEFENSIVE SECURITY TOKEN VERIFICATION ---
-    var scriptProps = PropertiesService.getScriptProperties();
-    var storedToken = scriptProps.getProperty('POS_SYNC_TOKEN') || 'CPPOS_SECURE_TOKEN_2026';
-    var clientToken = data.token || (e.parameter && e.parameter.token);
-
-    if (action !== 'ping') {
-      if (!clientToken || clientToken !== storedToken) {
-        return createJsonResponse({
-          success: false,
-          code: 401,
-          message: 'Unauthorized: Missing or invalid security token (កូដសម្ងាត់សន្តិសុខមិនត្រឹមត្រូវ)'
-        });
-      }
+    // --- FAIL-CLOSED SECURITY TOKEN VERIFICATION (POST BODY ONLY) ---
+    var storedToken = getConfiguredSyncToken();
+    if (!storedToken) {
+      return createJsonResponse({
+        success: false,
+        code: 500,
+        message: 'Server sync token is not configured. Set a 32+ char POS_SYNC_TOKEN in Script Properties.'
+      });
+    }
+    var clientToken = typeof data.token === 'string' ? data.token.trim() : '';
+    if (!clientToken || !constantTimeEquals(clientToken, storedToken)) {
+      return createJsonResponse({
+        success: false,
+        code: 401,
+        message: 'Unauthorized: Missing or invalid security token'
+      });
     }
 
     if (action === 'ping') {
-      return createJsonResponse({ success: true, status: 'ok', message: 'Connection active' });
+      return createJsonResponse({ success: true, status: 'ok', authenticated: true, message: 'Connection active' });
     }
 
     if (action === 'appendInvoice') {
@@ -83,41 +111,59 @@ function doPost(e) {
       return handleSyncDatabase(ss, payload);
     }
 
-    if (action === 'deleteRecord') {
-      return handleDeleteRecord(ss, payload);
-    }
-
-    if (action === 'updateRecord') {
-      return handleUpdateRecord(ss, payload);
-    }
-
-    if (action === 'purgeDatabase') {
-      return handlePurgeDatabase(ss);
+    // Destructive actions are disabled on the public sync bridge to protect immutable financial ledgers
+    if (action === 'deleteRecord' || action === 'updateRecord' || action === 'purgeDatabase') {
+      return createJsonResponse({
+        success: false,
+        code: 403,
+        message: 'Forbidden: Destructive or arbitrary mutation endpoints are disabled on this sync bridge.'
+      });
     }
 
     if (action === 'sendTelegram') {
       try {
-        var tgUrl = 'https://api.telegram.org/bot' + payload.token + '/sendMessage';
+        var props = PropertiesService.getScriptProperties();
+        var serverBotToken = (props.getProperty('TELEGRAM_BOT_TOKEN') || '').trim();
+        var serverChatId = (props.getProperty('TELEGRAM_CHAT_ID') || '').trim();
+        if (!serverBotToken || !serverChatId) {
+          return createJsonResponse({
+            ok: false,
+            code: 503,
+            description: 'Telegram integration disabled: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Script Properties.'
+          });
+        }
+        // Prevent duplicate notification delivery using CacheService event_id
+        if (payload.event_id) {
+          var cache = CacheService.getScriptCache();
+          var cacheKey = 'tg_evt_' + String(payload.event_id).slice(0, 64);
+          if (cache.get(cacheKey)) {
+            return createJsonResponse({ ok: true, deduplicated: true });
+          }
+          cache.put(cacheKey, '1', 600);
+        }
+        var tgUrl = 'https://api.telegram.org/bot' + serverBotToken + '/sendMessage';
         var tgResponse = UrlFetchApp.fetch(tgUrl, {
           method: 'post',
           contentType: 'application/json',
           payload: JSON.stringify({
-            chat_id: payload.chat_id,
-            text: payload.text,
+            chat_id: serverChatId,
+            text: String(payload.text || '').slice(0, 4000),
             parse_mode: 'HTML'
           }),
           muteHttpExceptions: true
         });
         var tgData = JSON.parse(tgResponse.getContentText());
-        return createJsonResponse(tgData);
+        return createJsonResponse({ ok: Boolean(tgData && tgData.ok) });
       } catch (tgErr) {
-        return createJsonResponse({ ok: false, description: tgErr.toString() });
+        console.error('Telegram dispatch error:', tgErr);
+        return createJsonResponse({ ok: false, description: 'Failed to deliver notification.' });
       }
     }
 
-    return createJsonResponse({ success: false, message: 'Unknown action: ' + action });
+    return createJsonResponse({ success: false, code: 400, message: 'Unsupported action' });
   } catch (err) {
-    return createJsonResponse({ success: false, message: 'Server error: ' + err.toString() });
+    console.error('POS Sync Bridge Error:', err);
+    return createJsonResponse({ success: false, code: 500, message: 'Internal sync service error.' });
   }
 }
 
@@ -164,14 +210,14 @@ function handleAppendInvoice(ss, inv) {
   }
 
   if (!exists) {
-    sheet.appendRow([
+    sheet.appendRow(sanitizeRow([
       inv.id, inv.created_at || new Date().toISOString(), inv.customer_name || 'Walk-in',
       inv.customer_phone || '', inv.cashier_name || 'Cashier', (inv.items || []).length,
       inv.subtotal_usd || 0, inv.discount_usd || 0, inv.grand_total_usd || 0,
       inv.grand_total_khr || 0, inv.paid_amount_usd || 0, inv.balance_due_usd || 0,
       inv.payment_method || 'CASH', inv.payment_status || 'PAID', inv.notes || '',
       inv.created_at || new Date().toISOString()
-    ]);
+    ]));
 
     if (inv.items && inv.items.length > 0) {
       var itemSheet = ss.getSheetByName('Invoice_Items');
@@ -188,11 +234,11 @@ function handleAppendInvoice(ss, inv) {
         if (item.pricing_type === 'AREA_BASED' && item.width_meters) {
           dim = item.width_meters + 'm × ' + item.height_meters + 'm = ' + (item.area_sqm || '') + 'm²';
         }
-        itemSheet.appendRow([
+        itemSheet.appendRow(sanitizeRow([
           inv.id + '_' + (idx + 1), inv.id, item.product_id || '',
           item.product_name_kh || item.name_kh || '', item.product_name_en || item.name_en || '',
           item.pricing_type || 'FIXED', dim, item.quantity || 1, item.unit_price_usd || 0, item.subtotal_usd || 0
-        ]);
+        ]));
       });
     }
   }
@@ -462,16 +508,18 @@ function syncTable(ss, sheetName, headers, rows) {
   var updatedCount = 0;
 
   for (var r = 0; r < rows.length; r++) {
-    var row = rows[r];
+    var row = sanitizeRow(rows[r]);
     var rowId = String(row[0]).trim();
 
     if (rowId && idToRowIndex[rowId]) {
-      // Row exists: update in place without clearing sheet
+      // Preserve append-only integrity for finalized financial ledgers
+      if (sheetName === 'Invoices' || sheetName === 'Payments' || sheetName === 'Adjustments') {
+        continue;
+      }
       var targetRow = idToRowIndex[rowId];
       sheet.getRange(targetRow, 1, 1, Math.min(row.length, headers.length)).setValues([row.slice(0, headers.length)]);
       updatedCount++;
     } else {
-      // New record: collect for batch append
       newRowsToAppend.push(row.slice(0, headers.length));
     }
   }

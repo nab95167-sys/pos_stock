@@ -18,12 +18,18 @@ scratch/
 # Environment & secrets
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 
-# OS / Editor
+# OS / Editor / Python / Node
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
 node_modules/
+__pycache__/
+*.pyc
+.venv/
+backend/db.*.sqlite3
+backend/staticfiles/

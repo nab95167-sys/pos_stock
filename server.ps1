@@ -1,6 +1,6 @@
 # ==========================================================================
-# CAMBODIA PRINT & FRAME POS - NATIVE POWERSHELL WEB SERVER
-# Runs a lightweight local HTTP server without needing Node or Python installed.
+# CAMBODIA PRINT & FRAME POS - HARDENED LOCAL POWERSHELL WEB SERVER
+# Serves strictly allowlisted frontend static assets on localhost only.
 # ==========================================================================
 
 $port = 8080
@@ -20,14 +20,16 @@ try {
 }
 
 Write-Host "==========================================================" -ForegroundColor Green
-Write-Host "  CAMBODIA PRINT & FRAME PRO - POS SERVER RUNNING" -ForegroundColor Cyan
-Write-Host "  Opening in browser: $url" -ForegroundColor Yellow
-Write-Host "  Default PIN: 1234 (Super Admin)" -ForegroundColor White
+Write-Host "  CAMBODIA PRINT & FRAME PRO - LOCAL POS SERVER RUNNING" -ForegroundColor Cyan
+Write-Host "  Local URL: $url (localhost only)" -ForegroundColor Yellow
 Write-Host "  Press Ctrl+C in this window to stop the server." -ForegroundColor Gray
 Write-Host "==========================================================" -ForegroundColor Green
 
-# Open default web browser
 Start-Process $url
+
+# Strict allowlist of public static frontend paths (blocks backend/, apps-script/, scratch/, .git/, *.bak*, .env*)
+$allowedPrefixes = @("index.html", "css/", "js/", "assets/")
+$blockedPatterns = @("*.bak*", "*.env*", "*.ps1", "*.bat", "*.py", "*.gs", "*.md", "*.log")
 
 while ($listener.IsListening) {
     try {
@@ -35,13 +37,37 @@ while ($listener.IsListening) {
         $request = $context.Request
         $response = $context.Response
 
-        $localPath = $request.Url.LocalPath.TrimStart('/')
+        $localPath = ($request.Url.LocalPath.TrimStart('/') -replace '\\', '/')
         if ([string]::IsNullOrWhiteSpace($localPath)) {
             $localPath = "index.html"
         }
 
-        # Prevent path traversal: Canonicalize and verify strictly inside root folder
-        $normalizedFolder = [System.IO.Path]::GetFullPath($folder)
+        $isAllowedPath = $false
+        foreach ($prefix in $allowedPrefixes) {
+            if ($localPath -eq $prefix -or $localPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $isAllowedPath = $true
+                break
+            }
+        }
+
+        $isBlockedFile = $false
+        foreach ($pat in $blockedPatterns) {
+            if ($localPath -like $pat) {
+                $isBlockedFile = $true
+                break
+            }
+        }
+
+        if (-not $isAllowedPath -or $isBlockedFile -or $localPath.Contains("..")) {
+            $response.StatusCode = 404
+            $buffer = [System.Text.Encoding]::UTF8.GetBytes("404 Not Found")
+            $response.OutputStream.Write($buffer, 0, $buffer.Length)
+            $response.Close()
+            continue
+        }
+
+        # Canonicalize and verify strictly inside root folder WITH trailing directory separator
+        $normalizedFolder = [System.IO.Path]::GetFullPath($folder).TrimEnd('\') + '\'
         $combinedPath = [System.IO.Path]::Combine($normalizedFolder, $localPath)
         $filePath = [System.IO.Path]::GetFullPath($combinedPath)
 
@@ -63,14 +89,20 @@ while ($listener.IsListening) {
                 ".json" { $mime = "application/json; charset=utf-8" }
                 ".png"  { $mime = "image/png" }
                 ".jpg"  { $mime = "image/jpeg" }
+                ".webp" { $mime = "image/webp" }
                 ".svg"  { $mime = "image/svg+xml" }
                 ".ico"  { $mime = "image/x-icon" }
+                ".woff2" { $mime = "font/woff2" }
             }
 
             $bytes = [System.IO.File]::ReadAllBytes($filePath)
             $response.ContentType = $mime
             $response.ContentLength64 = $bytes.Length
-            $response.AddHeader("Access-Control-Allow-Origin", "*")
+            $response.AddHeader("X-Content-Type-Options", "nosniff")
+            $response.AddHeader("X-Frame-Options", "DENY")
+            $response.AddHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+            $response.AddHeader("Cache-Control", "no-store, no-cache, must-revalidate")
+            $response.AddHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://api.telegram.org; frame-ancestors 'none'; object-src 'none'; base-uri 'self';")
             $response.OutputStream.Write($bytes, 0, $bytes.Length)
         } else {
             $response.StatusCode = 404
