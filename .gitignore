@@ -1,0 +1,29 @@
+# Security backups & temporary debug/preview artifacts
+*.bak_security
+output.txt
+debug-check.js
+capture-wizard.ps1
+test-open-wizard.js
+extract_alerts.js
+update_bundle.js
+generate.js
+generate.py
+edge_*.png
+screenshot_*.png
+pos-*-preview.png
+
+# Local patch/scratch scripts
+scratch/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+node_modules/

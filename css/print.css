@@ -1,0 +1,99 @@
+/* ==========================================================================
+   CAMBODIA PRINT & FRAME POS - PRINT STYLESHEET
+   Supports: 80mm Thermal Receipt & Formal A4 Invoice
+   ========================================================================== */
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  #receipt-print-area, #receipt-print-area * {
+    visibility: visible;
+  }
+
+  #receipt-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 10px;
+    background: white;
+    color: black;
+    font-family: 'Kantumruy Pro', 'Inter', monospace;
+    font-size: 12px;
+  }
+
+  /* Thermal 80mm styling */
+  .receipt-thermal {
+    max-width: 80mm;
+    margin: 0 auto;
+    padding: 5mm;
+  }
+
+  .receipt-header {
+    text-align: center;
+    border-bottom: 1px dashed #000;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+
+  .receipt-shop-name {
+    font-size: 16px;
+    font-weight: 800;
+  }
+
+  .receipt-shop-meta {
+    font-size: 11px;
+    margin-top: 2px;
+  }
+
+  .receipt-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8px 0;
+    font-size: 11px;
+  }
+
+  .receipt-table th {
+    border-bottom: 1px solid #000;
+    text-align: left;
+    padding: 4px 0;
+  }
+
+  .receipt-table td {
+    padding: 4px 0;
+    vertical-align: top;
+  }
+
+  .receipt-divider {
+    border-top: 1px dashed #000;
+    margin: 6px 0;
+  }
+
+  .receipt-summary-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 2px 0;
+    font-size: 11px;
+  }
+
+  .receipt-summary-row.bold {
+    font-weight: 700;
+    font-size: 13px;
+  }
+
+  .receipt-footer {
+    text-align: center;
+    margin-top: 12px;
+    font-size: 10px;
+    border-top: 1px dashed #000;
+    padding-top: 6px;
+  }
+
+  /* Hide screen elements during print */
+  #app-sidebar, #app-header, #toast-container, .modal-footer, .modal-header, .no-print {
+    display: none !important;
+  }
+}
