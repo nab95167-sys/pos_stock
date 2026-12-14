@@ -1717,6 +1717,96 @@ function run() {
     code = code.replace(oldClearBtnBind, () => newClearBtnBind);
   }
 
+  // ========================================================================
+  // V3.3 Executive Telegram Sale, Test & Pickup Alert Upgrade (Idempotent)
+  // ========================================================================
+  const newSendTelegramSaleAlert = `    async sendTelegramSaleAlert(invoice, lang = null) {
+      try {
+        const s = this.settings || {};
+        if (s.telegram_enabled === false) return { success: false, message: 'Telegram alerts are disabled' };
+        const botToken = (s.telegram_bot_token || '').trim();
+        const chatId = (s.telegram_chat_id || '').trim();
+        if (!botToken || !chatId || !invoice) {
+          if ((!botToken || !chatId) && s.telegram_enabled) {
+            console.warn('[Telegram Alert Warning] Missing bot token or chat ID in Settings');
+            if (typeof app !== 'undefined' && app.showToast) {
+              app.showToast('⚠️ Telegram Alert: សូមកំណត់ Bot Token និង Chat ID ក្នុង Settings ជាមុនសិន!', 'warning');
+            }
+          }
+          return { success: false, message: 'Missing bot token, chat ID or invoice data' };
+        }
+
+        const targetLang = lang || s.telegram_alert_lang || 'bilingual';
+        const fmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter)
+          || (typeof window !== 'undefined' && window.POS_FEATURES && window.POS_FEATURES.TelegramAlertFormatter);
+        const messageHtml = fmt
+          ? fmt.formatSaleAlert(invoice, s, { lang: targetLang, invoices: this.invoices })
+          : \`<b>NEW SALE #\${SecurityUtil.escapeHtml(invoice.id)}</b> — $\${Number(invoice.grand_total_usd || 0).toFixed(2)}\`;
+
+        const res = await this.sendTelegramPayload(botToken, chatId, messageHtml);
+        if (!res.success) {
+          console.warn('[Telegram Alert Error]', res.message);
+          if (typeof app !== 'undefined' && app.showToast) {
+            app.showToast(\`⚠️ Telegram Alert មិនបានផ្ញើ: \${res.message}\`, 'warning');
+          }
+        } else {
+          console.log('[Telegram Alert Sent Successfully]', res.result && res.result.message_id);
+          if (typeof app !== 'undefined' && app.showToast) {
+            app.showToast(\`✓ បានផ្ញើសារដំណឹងលក់ទៅ Telegram!\`, 'success');
+          }
+        }
+        return res;
+      } catch (err) {
+        console.error('[Telegram Alert Exception]', err);
+        if (typeof app !== 'undefined' && app.showToast) {
+          app.showToast(\`⚠️ Telegram Alert Exception: \${err.message}\`, 'warning');
+        }
+        return { success: false, message: err.message };
+      }
+    }
+
+`;
+  code = replaceBlock(
+    code,
+    '    async sendTelegramSaleAlert(invoice, lang = null) {',
+    '    async sendTelegramPayload(botToken, chatId, messageHtml, replyMarkup = null) {',
+    newSendTelegramSaleAlert,
+    'sendTelegramSaleAlert V3.3 executive design'
+  );
+
+  const newSendTelegramTest = `    async sendTelegramTest(token, chatId, lang = 'bilingual') {
+      try {
+        const cleanToken = (token || '').trim();
+        const cleanChatId = (chatId || '').trim();
+        if (!cleanToken || !cleanChatId) {
+          return { success: false, message: 'Bot Token or Chat ID is empty' };
+        }
+        const fmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter)
+          || (typeof window !== 'undefined' && window.POS_FEATURES && window.POS_FEATURES.TelegramAlertFormatter);
+        const testHtml = fmt
+          ? fmt.formatTestAlert(this.settings || {}, lang)
+          : \`<b>Telegram Connected!</b>\`;
+        return await this.sendTelegramPayload(cleanToken, cleanChatId, testHtml);
+      } catch (err) {
+        return { success: false, message: 'Exception: ' + (err.message || 'Unable to connect') };
+      }
+    }
+
+`;
+  code = replaceBlock(
+    code,
+    "    async sendTelegramTest(token, chatId, lang = 'bilingual') {",
+    "    voidInvoice(invoiceId, reason = '', options = {}) {",
+    newSendTelegramTest,
+    'sendTelegramTest V3.3 executive preview'
+  );
+
+  const oldPickupTg = 'await store.sendTelegramPayload(s.telegram_bot_token, s.telegram_chat_id, `<b>✅ JOB READY FOR PICKUP</b>\\nInv: #${inv.id}\\nCustomer: ${SecurityUtil.escapeHtml(inv.customer_name)} (${SecurityUtil.escapeHtml(inv.customer_phone || \'\')})`).catch(() => {});';
+  const newPickupTg = 'const tgFmt = (typeof globalThis !== \'undefined\' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter); const tgReadyHtml = tgFmt ? tgFmt.formatPickupReadyAlert(inv, s) : `<b>✅ JOB READY FOR PICKUP</b>\\nInv: #${inv.id}`; await store.sendTelegramPayload(s.telegram_bot_token, s.telegram_chat_id, tgReadyHtml).catch(() => {});';
+  if (code.includes(oldPickupTg)) {
+    code = code.replace(oldPickupTg, () => newPickupTg);
+  }
+
   // Fix minor stray parentheses on empty-cart VAT display
   code = code.replace(/\+\$\(\$\{Number\(totals\.tax_usd \|\| 0\)\.toFixed\(2\)\}\)/g, () => '+$${Number(totals.tax_usd || 0).toFixed(2)}');
 

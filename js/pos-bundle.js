@@ -2837,12 +2837,369 @@
     }
   }
 
+  // =========================================================================
+  // FEATURE 7: Executive Professional Telegram Sale & Test Alert Formatter
+  // Uses Telegram Bot API native HTML (<blockquote>, <pre>, <code>, <b>)
+  // Supports Khmer (kh), English (en), and Bilingual (bilingual)
+  // =========================================================================
+  class TelegramAlertFormatter {
+    static esc(val) {
+      return String(val === undefined || val === null ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    static formatCambodiaTime(isoOrDate) {
+      const d = isoOrDate ? new Date(isoOrDate) : new Date();
+      const valid = isNaN(d.getTime()) ? new Date() : d;
+      try {
+        return new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Phnom_Penh',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true
+        }).format(valid);
+      } catch (_) {
+        return valid.toISOString().replace('T', ' ').slice(0, 16);
+      }
+    }
+
+    static getCambodiaDateKey(isoOrDate) {
+      const d = isoOrDate ? new Date(isoOrDate) : new Date();
+      const valid = isNaN(d.getTime()) ? new Date() : d;
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Phnom_Penh',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        }).format(valid);
+      } catch (_) {
+        return valid.toISOString().slice(0, 10);
+      }
+    }
+
+    static roundKhr(usd, rate) {
+      const r = Math.max(1, Math.round(Number(rate) || 4100));
+      const raw = (Number(usd) || 0) * r;
+      return Math.round(raw / 100) * 100;
+    }
+
+    static fmtUsd(val) {
+      const n = Number(val) || 0;
+      return (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(2);
+    }
+
+    static padRow(label, value, width = 28) {
+      const l = String(label || '');
+      const v = String(value || '');
+      const gap = Math.max(1, width - l.length - v.length);
+      return `${l}${' '.repeat(gap)}${v}`;
+    }
+
+    static computeTodaySummary(invoices, targetDateIso) {
+      if (!Array.isArray(invoices) || invoices.length === 0) return null;
+      const todayKey = this.getCambodiaDateKey(targetDateIso || new Date());
+      let orders = 0;
+      let totalUsd = 0;
+      for (const inv of invoices) {
+        if (!inv || inv.status === 'CANCELLED') continue;
+        const invKey = this.getCambodiaDateKey(inv.created_at || inv.date_time);
+        if (invKey === todayKey) {
+          orders += 1;
+          totalUsd += Number(inv.grand_total_usd || 0);
+        }
+      }
+      return { orders, totalUsd: Math.round(totalUsd * 100) / 100 };
+    }
+
+    static formatSaleAlert(invoice, settings = {}, options = {}) {
+      const s = settings || {};
+      const lang = (options.lang || s.telegram_alert_lang || 'bilingual').toLowerCase();
+      const isTest = Boolean(options.isTest);
+      const rate = Number(invoice.exchange_rate_snapshot || invoice.exchange_rate || s.exchange_rate_khr || 4100);
+
+      const shopEn = (s.shop_name_en || 'Cambodia Print & Frame Pro').trim();
+      const shopKh = (s.shop_name_kh || shopEn).trim();
+      const shopTitle = lang === 'kh' ? shopKh : (lang === 'en' ? shopEn : (shopKh !== shopEn ? `${shopKh} • ${shopEn}` : shopEn));
+      const shopPhone = (s.shop_phone || '').trim();
+
+      const subtotal = Number(invoice.subtotal_usd || 0);
+      const discount = Number(invoice.discount_usd || 0);
+      const taxUsd = Number(invoice.tax_usd || 0);
+      const taxRate = Number(invoice.tax_rate_percent || 0);
+      const grandTotal = Number(invoice.grand_total_usd || 0);
+      const grandKhr = this.roundKhr(grandTotal, rate);
+      const paid = Number(invoice.paid_amount_usd !== undefined ? invoice.paid_amount_usd : (invoice.deposit_usd || 0));
+      const balance = Math.max(0, Number(invoice.balance_due_usd !== undefined ? invoice.balance_due_usd : (grandTotal - paid)));
+      const changeUsd = Math.max(0, Number(invoice.change_usd || (paid > grandTotal ? paid - grandTotal : 0)));
+      const balanceKhr = this.roundKhr(balance, rate);
+
+      // Status badge
+      const isVoided = invoice.status === 'CANCELLED';
+      let badgeEmoji = '🟢';
+      let badgeEn = 'PAID';
+      let badgeKh = 'បានបង់គ្រប់';
+      if (isVoided) {
+        badgeEmoji = '⚪';
+        badgeEn = 'VOIDED';
+        badgeKh = 'បានលុបចោល';
+      } else if (balance > 0.005 && paid > 0.005) {
+        badgeEmoji = '🟡';
+        badgeEn = 'DEPOSIT';
+        badgeKh = 'កក់ប្រាក់';
+      } else if (balance > 0.005) {
+        badgeEmoji = '🔴';
+        badgeEn = 'UNPAID';
+        badgeKh = 'ជំពាក់';
+      }
+
+      const headerTag = isTest
+        ? (lang === 'kh' ? '🧪 សាកល្បង • គំរូដំណឹងលក់' : lang === 'en' ? '🧪 TEST PREVIEW • SALE ALERT' : '🧪 TEST PREVIEW • ដំណឹងលក់ថ្មី')
+        : (lang === 'kh'
+          ? `${badgeEmoji} ${badgeKh} • ដំណឹងលក់ថ្មី`
+          : lang === 'en'
+            ? `${badgeEmoji} ${badgeEn} • NEW SALE`
+            : `${badgeEmoji} ${badgeEn} • ដំណឹងលក់ថ្មី / NEW SALE`);
+
+      // Payment method labels
+      const payMap = {
+        CASH: { en: 'Cash', kh: 'សាច់ប្រាក់' },
+        MIXED: { en: 'Mixed (USD + KHR)', kh: 'សាច់ប្រាក់ចម្រុះ (USD+KHR)' },
+        ABA_PAY: { en: 'ABA Pay / KHQR', kh: 'ABA Pay / KHQR' },
+        KHQR: { en: 'Bakong KHQR', kh: 'Bakong KHQR' },
+        BANK_TRANSFER: { en: 'Bank Transfer', kh: 'ផ្ទេរប្រាក់ធនាគារ' },
+        CREDIT_CARD: { en: 'Credit Card', kh: 'កាតឥណទាន' },
+        UNPAID: { en: 'Credit / Unpaid', kh: 'ជំពាក់' }
+      };
+      const pmKey = String(invoice.payment_method || 'CASH').toUpperCase();
+      const pm = payMap[pmKey] || { en: invoice.payment_method || 'Cash', kh: invoice.payment_method || 'សាច់ប្រាក់' };
+      const payLabel = lang === 'kh' ? pm.kh : (lang === 'en' ? pm.en : (pm.kh === pm.en ? pm.en : `${pm.kh} (${pm.en})`));
+
+      const customer = (invoice.customer_name || (lang === 'kh' ? 'អតិថិជនទូទៅ' : 'Walk-in Customer')).trim();
+      const customerPhone = (invoice.customer_phone || '').trim();
+      const cashier = (invoice.cashier_name || 'Cashier').trim();
+      const timeStr = this.formatCambodiaTime(invoice.created_at || invoice.date_time);
+
+      // Build order metadata card
+      const lblInv = lang === 'kh' ? 'វិក្កយបត្រ' : (lang === 'en' ? 'Invoice' : 'វិក្កយបត្រ / Inv');
+      const lblCust = lang === 'kh' ? 'អតិថិជន' : (lang === 'en' ? 'Customer' : 'អតិថិជន / Cust');
+      const lblCashier = lang === 'kh' ? 'អ្នកគិតប្រាក់' : (lang === 'en' ? 'Cashier' : 'គិតប្រាក់');
+      const lblPay = lang === 'kh' ? 'ការទូទាត់' : (lang === 'en' ? 'Payment' : 'ទូទាត់');
+
+      const metaLines = [
+        `🧾 <b>${lblInv}:</b> <code>#${this.esc(invoice.id)}</code>`,
+        `🕒 <b>${lang === 'kh' ? 'ម៉ោង' : 'Time'}:</b> ${this.esc(timeStr)} (ICT)`,
+        `👤 <b>${lblCust}:</b> ${this.esc(customer)}${customerPhone ? ` (<code>${this.esc(customerPhone)}</code>)` : ''}`,
+        `💼 <b>${lblCashier}:</b> ${this.esc(cashier)}  •  💳 <b>${lblPay}:</b> ${this.esc(payLabel)}`
+      ];
+      if (invoice.notes && String(invoice.notes).trim()) {
+        metaLines.push(`📝 <b>${lang === 'kh' ? 'កំណត់ចំណាំ' : 'Note'}:</b> <i>${this.esc(String(invoice.notes).trim())}</i>`);
+      }
+
+      // Build print/frame line items card (cap to 18 items to stay safely under Telegram 4096 char limit)
+      const items = Array.isArray(invoice.items) ? invoice.items : [];
+      const MAX_ITEMS = 18;
+      const shownItems = items.slice(0, MAX_ITEMS);
+      const itemLines = shownItems.map((it, idx) => {
+        const nameKh = (it.product_name_kh || it.name_kh || it.product_name_en || it.name_en || 'ទំនិញ').trim();
+        const nameEn = (it.product_name_en || it.name_en || it.product_name_kh || it.name_kh || 'Item').trim();
+        const displayName = lang === 'kh'
+          ? nameKh
+          : (lang === 'en' ? nameEn : (nameKh !== nameEn ? `${nameKh} (${nameEn})` : nameEn));
+        const qty = Number(it.quantity || 1);
+        const lineSub = Number(it.subtotal_usd !== undefined ? it.subtotal_usd : (it.total_usd || 0));
+        const unitPrice = Number(it.unit_price_usd !== undefined ? it.unit_price_usd : (qty > 0 ? lineSub / qty : 0));
+
+        const specs = [];
+        specs.push(`×${qty}${qty > 1 ? ` @ ${this.fmtUsd(unitPrice)}` : ''}`);
+        if (it.width_meters && it.height_meters) {
+          const area = it.area_sqm ? Number(it.area_sqm).toFixed(2) : (Number(it.width_meters) * Number(it.height_meters)).toFixed(2);
+          specs.push(`${Number(it.width_meters)}×${Number(it.height_meters)}m (${area}m²)`);
+        }
+        if (Array.isArray(it.finishing) && it.finishing.length > 0) {
+          specs.push(`✨ ${it.finishing.join(', ')}`);
+        }
+        if (it.frame_color) {
+          specs.push(`🖼️ ${it.frame_color}`);
+        }
+        if (it.artwork_ref) {
+          specs.push(`🎨 ${it.artwork_ref}`);
+        }
+        if (it.pickup_due) {
+          specs.push(`📅 Due: ${it.pickup_due}`);
+        }
+        const itemNote = (it.notes || it.note || '').trim();
+        if (itemNote) {
+          specs.push(`“${itemNote}”`);
+        }
+
+        return `<code>${idx + 1}.</code> <b>${this.esc(displayName)}</b> — <b>${this.fmtUsd(lineSub)}</b>\n    ↳ <i>${this.esc(specs.join(' • '))}</i>`;
+      });
+      if (items.length > MAX_ITEMS) {
+        itemLines.push(`<i>… +${items.length - MAX_ITEMS} more item(s)</i>`);
+      }
+
+      const itemsHeader = lang === 'kh'
+        ? `📦 <b>បញ្ជីមុខទំនិញ (${items.length})</b>`
+        : lang === 'en'
+          ? `📦 <b>ORDER ITEMS (${items.length})</b>`
+          : `📦 <b>មុខទំនិញ / ORDER ITEMS (${items.length})</b>`;
+
+      // Build aligned monospace financial block
+      const moneyRows = [];
+      const effectiveSub = subtotal > 0 ? subtotal : (grandTotal + discount - taxUsd);
+      if (discount > 0.005 || taxUsd > 0.005) {
+        moneyRows.push(this.padRow('Subtotal   :', this.fmtUsd(effectiveSub)));
+      }
+      if (discount > 0.005) {
+        const pct = effectiveSub > 0 ? Math.round((discount / effectiveSub) * 100) : 0;
+        moneyRows.push(this.padRow('Discount   :', `-${this.fmtUsd(discount)}${pct > 0 ? ` (${pct}%)` : ''}`));
+      }
+      if (taxUsd > 0.005) {
+        moneyRows.push(this.padRow(`VAT (${taxRate || 10}%)  :`, `+${this.fmtUsd(taxUsd)}`));
+      }
+      if (moneyRows.length > 0) {
+        moneyRows.push('────────────────────────────');
+      }
+      moneyRows.push(this.padRow('TOTAL USD  :', this.fmtUsd(grandTotal)));
+      moneyRows.push(this.padRow('TOTAL KHR  :', `${grandKhr.toLocaleString('en-US')} ៛`));
+      moneyRows.push(this.padRow('Paid       :', this.fmtUsd(paid)));
+      if (changeUsd > 0.005) {
+        moneyRows.push(this.padRow('Change     :', this.fmtUsd(changeUsd)));
+      }
+      if (balance > 0.005) {
+        moneyRows.push(this.padRow('Balance Due:', this.fmtUsd(balance)));
+      }
+
+      // Build sections
+      const sections = [
+        `<b>${headerTag}</b>`,
+        `🏪 <b>${this.esc(shopTitle)}</b>${shopPhone ? `  •  📞 ${this.esc(shopPhone)}` : ''}`,
+        `<blockquote>${metaLines.join('\n')}</blockquote>`,
+        `<blockquote>${itemsHeader}\n${itemLines.length ? itemLines.join('\n') : '<i>(No items)</i>'}</blockquote>`,
+        `<pre>${this.esc(moneyRows.join('\n'))}</pre>`
+      ];
+
+      if (balance > 0.005 && !isVoided) {
+        const dueText = lang === 'kh'
+          ? `⚠️ <b>ប្រាក់នៅខ្វះ: ${this.fmtUsd(balance)} (≈ ${balanceKhr.toLocaleString('en-US')} ៛)</b>`
+          : lang === 'en'
+            ? `⚠️ <b>BALANCE DUE: ${this.fmtUsd(balance)} (≈ ${balanceKhr.toLocaleString('en-US')} KHR)</b>`
+            : `⚠️ <b>នៅខ្វះ / BALANCE DUE: ${this.fmtUsd(balance)} (≈ ${balanceKhr.toLocaleString('en-US')} ៛)</b>`;
+        sections.push(dueText);
+      }
+
+      // Daily momentum footer (today's sales in Asia/Phnom_Penh)
+      const summary = options.todaySummary || this.computeTodaySummary(options.invoices, invoice.created_at);
+      if (summary && summary.orders > 0) {
+        const todayKhr = this.roundKhr(summary.totalUsd, rate).toLocaleString('en-US');
+        const footerLine = lang === 'kh'
+          ? `📊 <b>សរុបលក់ថ្ងៃនេះ:</b> ${summary.orders} វិក្កយបត្រ • <b>${this.fmtUsd(summary.totalUsd)}</b> (≈ ${todayKhr} ៛)`
+          : lang === 'en'
+            ? `📊 <b>Today's Sales:</b> ${summary.orders} order${summary.orders === 1 ? '' : 's'} • <b>${this.fmtUsd(summary.totalUsd)}</b> (≈ ${todayKhr} KHR)`
+            : `📊 <b>សរុបថ្ងៃនេះ / Today:</b> ${summary.orders} orders • <b>${this.fmtUsd(summary.totalUsd)}</b> (≈ ${todayKhr} ៛)`;
+        sections.push(footerLine);
+      }
+
+      if (isTest) {
+        const testFoot = lang === 'kh'
+          ? `✅ <i>ការភ្ជាប់ Telegram ដំណើរការល្អ! នេះជាគំរូទម្រង់សារដំណឹងលក់ថ្មី។</i>`
+          : lang === 'en'
+            ? `✅ <i>Telegram connection verified! This is a preview of your live sale receipt alert.</i>`
+            : `✅ <i>Telegram ភ្ជាប់ជោគជ័យ! Live sale receipt alerts are active.</i>`;
+        sections.push(testFoot);
+      }
+
+      return sections.join('\n');
+    }
+
+    static formatTestAlert(settings = {}, lang = 'bilingual') {
+      const rate = Number((settings && settings.exchange_rate_khr) || 4100);
+      const sampleInvoice = {
+        id: 'INV-TEST-001',
+        created_at: new Date().toISOString(),
+        customer_name: lang === 'kh' ? 'សុខា ឌីហ្សាញ (Sokha Design)' : 'Sokha Design Studio',
+        customer_phone: '012 345 678',
+        cashier_name: 'Admin POS',
+        payment_method: 'ABA_PAY',
+        exchange_rate: rate,
+        subtotal_usd: 51.00,
+        discount_usd: 5.10,
+        tax_rate_percent: 10,
+        tax_usd: 4.59,
+        grand_total_usd: 50.49,
+        paid_amount_usd: 50.49,
+        balance_due_usd: 0,
+        status: 'COMPLETED',
+        notes: lang === 'kh' ? 'សាកល្បងការតភ្ជាប់ Telegram Alert' : 'Sample test order alert',
+        items: [
+          {
+            product_name_kh: 'បោះពុម្ពបដា Vinyl Banner',
+            product_name_en: 'Vinyl Banner Printing',
+            width_meters: 2,
+            height_meters: 1.5,
+            area_sqm: 3.0,
+            quantity: 2,
+            unit_price_usd: 18.00,
+            subtotal_usd: 36.00,
+            finishing: ['Grommets', 'Hemming'],
+            pickup_due: 'Tomorrow 10:00 AM'
+          },
+          {
+            product_name_kh: 'ស៊ុមរូបឈើពណ៌មាស A3',
+            product_name_en: 'Gold Wood Photo Frame A3',
+            quantity: 1,
+            unit_price_usd: 15.00,
+            subtotal_usd: 15.00,
+            frame_color: 'Gold Matte'
+          }
+        ]
+      };
+      return this.formatSaleAlert(sampleInvoice, settings, {
+        lang,
+        isTest: true,
+        todaySummary: { orders: 8, totalUsd: 412.50 }
+      });
+    }
+
+    static formatPickupReadyAlert(invoice, settings = {}, lang = null) {
+      const s = settings || {};
+      const targetLang = (lang || s.telegram_alert_lang || 'bilingual').toLowerCase();
+      const shopName = (s.shop_name_kh || s.shop_name_en || 'Cambodia Print & Frame Pro').trim();
+      const balance = Math.max(0, Number(invoice.balance_due_usd || 0));
+      const rate = Number(invoice.exchange_rate || s.exchange_rate_khr || 4100);
+      const balanceKhr = this.roundKhr(balance, rate).toLocaleString('en-US');
+
+      const title = targetLang === 'kh'
+        ? '✅ <b>ការបញ្ជាទិញរួចរាល់សម្រាប់មកយក!</b>'
+        : targetLang === 'en'
+          ? '✅ <b>ORDER READY FOR PICKUP</b>'
+          : '✅ <b>រួចរាល់សម្រាប់មកយក • ORDER READY FOR PICKUP</b>';
+
+      const body = [
+        `🧾 <b>Invoice:</b> <code>#${this.esc(invoice.id)}</code>`,
+        `👤 <b>Customer:</b> ${this.esc(invoice.customer_name || 'Customer')}${invoice.customer_phone ? ` (<code>${this.esc(invoice.customer_phone)}</code>)` : ''}`,
+        balance > 0.005
+          ? `💰 <b>Balance Due:</b> <b>${this.fmtUsd(balance)}</b> (≈ ${balanceKhr} ៛)`
+          : `💚 <b>Payment:</b> Fully Paid`,
+        `🕒 <b>Updated:</b> ${this.esc(this.formatCambodiaTime(new Date()))} (ICT)`
+      ];
+      return `${title}\n🏪 <b>${this.esc(shopName)}</b>\n<blockquote>${body.join('\n')}</blockquote>`;
+    }
+  }
+
   root.POS_FEATURES = {
     PrintShopBarcode,
     A4InvoiceRenderer,
     SuppliersService,
     ProductionAlertHelper,
-    StaffAnalyticsService
+    StaffAnalyticsService,
+    TelegramAlertFormatter
   };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = root.POS_FEATURES;
@@ -2850,6 +3207,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
+
+
 
 
 
@@ -8120,93 +8480,11 @@
         }
 
         const targetLang = lang || s.telegram_alert_lang || 'bilingual';
-        const shopName = s.shop_name_kh || s.shop_name_en || 'Cambodia Print & Frame Pro';
-        const cashier = invoice.cashier_name || 'Cashier';
-        const total = parseFloat(invoice.grand_total_usd || 0).toFixed(2);
-        const paid = parseFloat(invoice.paid_amount_usd || 0).toFixed(2);
-        const balance = parseFloat(invoice.balance_due_usd || 0).toFixed(2);
-        const customer = (invoice.customer_name || 'Walk-in Customer').trim();
-        const customerPhone = (invoice.customer_phone || '').trim();
-        const rate = invoice.exchange_rate || s.exchange_rate_khr || 4100;
-        const totalKhr = Math.round(invoice.grand_total_usd * rate).toLocaleString('en-US');
-        const timeStr = new Date().toLocaleString(targetLang === 'kh' ? 'km-KH' : 'en-US');
-
-        // Payment method translation
-        const paymentMap = {
-          CASH: { en: 'Cash', kh: 'សាច់ប្រាក់' },
-          ABA_PAY: { en: 'ABA Pay / KHQR', kh: 'ABA Pay / KHQR' },
-          BANK_TRANSFER: { en: 'Bank Transfer', kh: 'ផ្ទេរប្រាក់ធនាគារ' },
-          CREDIT_CARD: { en: 'Credit Card', kh: 'កាតឥណទាន' },
-          UNPAID: { en: 'Credit / Unpaid', kh: 'ជំពាក់ (មិនទាន់ទូទាត់)' }
-        };
-        const pObj = paymentMap[invoice.payment_method] || { en: invoice.payment_method || 'CASH', kh: invoice.payment_method || 'សាច់ប្រាក់' };
-
-        let itemsLines = '';
-        if (Array.isArray(invoice.items)) {
-          itemsLines = invoice.items.map((it, idx) => {
-            const nameKh = it.product_name_kh || it.name_kh || it.product_name_en || it.name_en || 'ទំនិញ';
-            const nameEn = it.product_name_en || it.name_en || it.product_name_kh || it.name_kh || 'Item';
-            const displayName = targetLang === 'kh' ? nameKh : (targetLang === 'en' ? nameEn : `${nameKh} (${nameEn})`);
-            const qty = it.quantity || 1;
-            const subtotal = parseFloat(it.subtotal_usd || it.total_usd || 0).toFixed(2);
-            return `  ${idx + 1}. <b>${SecurityUtil.escapeHtml(displayName)}</b> (x${qty}) = <b>$${subtotal}</b>`;
-          }).join('\n');
-        }
-
-        let messageHtml = '';
-        if (targetLang === 'kh') {
-          messageHtml = [
-            `🔔 <b>[ដំណឹងលក់ទំនិញថ្មី] - ${SecurityUtil.escapeHtml(shopName)}</b>`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `🧾 <b>លេខវិក្កយបត្រ:</b> <code>#${SecurityUtil.escapeHtml(invoice.id)}</code>`,
-            `👤 <b>អតិថិជន:</b> ${SecurityUtil.escapeHtml(customer)}${customerPhone ? ' (' + SecurityUtil.escapeHtml(customerPhone) + ')' : ''}`,
-            `💼 <b>អ្នកគិតប្រាក់:</b> ${SecurityUtil.escapeHtml(cashier)}`,
-            `💳 <b>ការទូទាត់:</b> ${SecurityUtil.escapeHtml(pObj.kh)}`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `📦 <b>បញ្ជីមុខទំនិញ:</b>`,
-            itemsLines || '  (មិនមានព័ត៌មានទំនិញ)',
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `💰 <b>សរុបចុងក្រោយ:</b> <b>$${total}</b> (≈ ${totalKhr}៛)`,
-            `💵 <b>ប្រាក់បានបង់:</b> $${paid}`,
-            parseFloat(balance) > 0 ? `⚠️ <b>នៅខ្វះ:</b> <b>$${balance}</b>` : `✅ <b>ស្ថានភាព:</b> បានទូទាត់គ្រប់ចំនួន`,
-            `⏱️ <i>${timeStr}</i>`
-          ].join('\n');
-        } else if (targetLang === 'en') {
-          messageHtml = [
-            `🔔 <b>[NEW SALE ALERT] - ${SecurityUtil.escapeHtml(shopName)}</b>`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `🧾 <b>Invoice:</b> <code>#${SecurityUtil.escapeHtml(invoice.id)}</code>`,
-            `👤 <b>Customer:</b> ${SecurityUtil.escapeHtml(customer)}${customerPhone ? ' (' + SecurityUtil.escapeHtml(customerPhone) + ')' : ''}`,
-            `💼 <b>Cashier:</b> ${SecurityUtil.escapeHtml(cashier)}`,
-            `💳 <b>Payment:</b> ${SecurityUtil.escapeHtml(pObj.en)}`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `📦 <b>Order Items:</b>`,
-            itemsLines || '  (No items details)',
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `💰 <b>Grand Total:</b> <b>$${total}</b> (≈ ${totalKhr} KHR)`,
-            `💵 <b>Paid Amount:</b> $${paid}`,
-            parseFloat(balance) > 0 ? `⚠️ <b>Balance Due:</b> <b>$${balance}</b>` : `✅ <b>Status:</b> Fully Paid`,
-            `⏱️ <i>${timeStr}</i>`
-          ].join('\n');
-        } else {
-          // Bilingual (Khmer + English)
-          messageHtml = [
-            `🔔 <b>[ដំណឹងលក់ / SALE ALERT] - ${SecurityUtil.escapeHtml(shopName)}</b>`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `🧾 <b>វិក្កយបត្រ / Invoice:</b> <code>#${SecurityUtil.escapeHtml(invoice.id)}</code>`,
-            `👤 <b>អតិថិជន / Customer:</b> ${SecurityUtil.escapeHtml(customer)}${customerPhone ? ' (' + SecurityUtil.escapeHtml(customerPhone) + ')' : ''}`,
-            `💼 <b>អ្នកគិតប្រាក់ / Cashier:</b> ${SecurityUtil.escapeHtml(cashier)}`,
-            `💳 <b>ការទូទាត់ / Payment:</b> ${SecurityUtil.escapeHtml(pObj.kh)} (${SecurityUtil.escapeHtml(pObj.en)})`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `📦 <b>មុខទំនិញ / Order Items:</b>`,
-            itemsLines || '  (No items details)',
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `💰 <b>សរុប / Grand Total:</b> <b>$${total}</b> (≈ ${totalKhr}៛)`,
-            `💵 <b>បានបង់ / Paid:</b> $${paid}`,
-            parseFloat(balance) > 0 ? `⚠️ <b>នៅខ្វះ / Due:</b> <b>$${balance}</b>` : `✅ <b>ស្ថានភាព / Status:</b> Fully Paid (បានបង់គ្រប់)`,
-            `⏱️ <i>${timeStr}</i>`
-          ].join('\n');
-        }
+        const fmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter)
+          || (typeof window !== 'undefined' && window.POS_FEATURES && window.POS_FEATURES.TelegramAlertFormatter);
+        const messageHtml = fmt
+          ? fmt.formatSaleAlert(invoice, s, { lang: targetLang, invoices: this.invoices })
+          : `<b>NEW SALE #${SecurityUtil.escapeHtml(invoice.id)}</b> — $${Number(invoice.grand_total_usd || 0).toFixed(2)}`;
 
         const res = await this.sendTelegramPayload(botToken, chatId, messageHtml);
         if (!res.success) {
@@ -8431,45 +8709,11 @@
         if (!cleanToken || !cleanChatId) {
           return { success: false, message: 'Bot Token or Chat ID is empty' };
         }
-
-        const shopName = this.settings.shop_name_kh || this.settings.shop_name_en || 'Cambodia Print & Frame Pro';
-        let testHtml = '';
-
-        if (lang === 'kh') {
-          testHtml = [
-            `🎉 <b>ការតភ្ជាប់ Telegram ទទួលបានជោគជ័យ! (Test Alert)</b>`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `🏬 <b>ឈ្មោះហាង:</b> ${SecurityUtil.escapeHtml(shopName)}`,
-            `📍 <b>ស្ថានីយ POS:</b> Station #01`,
-            `⏰ <b>កាលបរិច្ឆេទ:</b> ${new Date().toLocaleString('km-KH')}`,
-            `✅ <b>ស្ថានភាព:</b> ការផ្ញើសារដំណឹងលក់ទំនិញស្វ័យប្រវត្តិតាម Telegram ដំណើរការជាធម្មតា។`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `<i>ប្រព័ន្ធគ្រប់គ្រងការលក់ Cambodia Print & Frame Pro</i>`
-          ].join('\n');
-        } else if (lang === 'en') {
-          testHtml = [
-            `🎉 <b>Telegram Integration Connected! (Test Alert)</b>`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `🏬 <b>Store:</b> ${SecurityUtil.escapeHtml(shopName)}`,
-            `📍 <b>POS Station:</b> Station #01`,
-            `⏰ <b>Timestamp:</b> ${new Date().toLocaleString('en-US')}`,
-            `✅ <b>Status:</b> Real-time sales alerts are active for this group.`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `<i>Cambodia Print & Frame Pro POS System</i>`
-          ].join('\n');
-        } else {
-          testHtml = [
-            `🎉 <b>ការតភ្ជាប់ Telegram ជោគជ័យ / Connected!</b>`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `🏬 <b>ហាង / Store:</b> ${SecurityUtil.escapeHtml(shopName)}`,
-            `📍 <b>ស្ថានីយ / Station:</b> Station #01`,
-            `⏰ <b>កាលបរិច្ឆេទ / Time:</b> ${new Date().toLocaleString()}`,
-            `✅ <b>ស្ថានភាព / Status:</b> ការជូនដំណឹង Telegram ដំណើរការជាធម្មតា (Operational).`,
-            `━━━━━━━━━━━━━━━━━━━━`,
-            `<i>Cambodia Print & Frame Pro POS System</i>`
-          ].join('\n');
-        }
-
+        const fmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter)
+          || (typeof window !== 'undefined' && window.POS_FEATURES && window.POS_FEATURES.TelegramAlertFormatter);
+        const testHtml = fmt
+          ? fmt.formatTestAlert(this.settings || {}, lang)
+          : `<b>Telegram Connected!</b>`;
         return await this.sendTelegramPayload(cleanToken, cleanChatId, testHtml);
       } catch (err) {
         return { success: false, message: 'Exception: ' + (err.message || 'Unable to connect') };
@@ -19549,7 +19793,7 @@
             navigator.clipboard.writeText(msg).catch(() => {});
           }
           if (s.telegram_bot_token && s.telegram_chat_id) {
-            await store.sendTelegramPayload(s.telegram_bot_token, s.telegram_chat_id, `<b>✅ JOB READY FOR PICKUP</b>\nInv: #${inv.id}\nCustomer: ${SecurityUtil.escapeHtml(inv.customer_name)} (${SecurityUtil.escapeHtml(inv.customer_phone || '')})`).catch(() => {});
+            const tgFmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter); const tgReadyHtml = tgFmt ? tgFmt.formatPickupReadyAlert(inv, s) : `<b>✅ JOB READY FOR PICKUP</b>\nInv: #${inv.id}`; await store.sendTelegramPayload(s.telegram_bot_token, s.telegram_chat_id, tgReadyHtml).catch(() => {});
           }
           alert('Copied pickup message to clipboard!' + (s.telegram_bot_token ? ' (And notified Telegram!)' : ''));
         };

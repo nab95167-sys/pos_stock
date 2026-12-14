@@ -218,7 +218,68 @@ check('POS Sound Effects: playAddToCart, playSaleComplete, AudioContext resume, 
   assert.strictEqual(saleCompleteCount, 1, `Expected 1 playSaleComplete() call, found ${saleCompleteCount}`);
 });
 
+// 10. Executive Professional Telegram Sale, Test & Pickup Ready Alert Formatter
+check('Feature 7: TelegramAlertFormatter renders executive <blockquote>/<pre> receipt in KH/EN/Bilingual & escapes HTML safely', () => {
+  const { TelegramAlertFormatter } = global.POS_FEATURES;
+  assert.ok(TelegramAlertFormatter, 'TelegramAlertFormatter missing from POS_FEATURES');
+
+  const sampleInv = {
+    id: 'INV-20261214-088',
+    created_at: '2026-12-14T07:35:00.000Z',
+    customer_name: 'A&B <Design> Studio',
+    customer_phone: '012 999 888',
+    cashier_name: 'Dara',
+    payment_method: 'ABA_PAY',
+    exchange_rate: 4100,
+    subtotal_usd: 51.00,
+    discount_usd: 5.10,
+    tax_rate_percent: 10,
+    tax_usd: 4.59,
+    grand_total_usd: 50.49,
+    paid_amount_usd: 25.00,
+    balance_due_usd: 25.49,
+    status: 'COMPLETED',
+    notes: 'Urgent <VIP>',
+    items: [
+      {
+        product_name_kh: 'បោះពុម្ពបដា Vinyl',
+        product_name_en: 'Vinyl Banner',
+        width_meters: 2,
+        height_meters: 1.5,
+        area_sqm: 3.0,
+        quantity: 2,
+        unit_price_usd: 18.00,
+        subtotal_usd: 36.00,
+        finishing: ['Grommets', 'Hemming'],
+        frame_color: 'Gold',
+        pickup_due: '15/12 10:00'
+      }
+    ]
+  };
+
+  const msgBi = TelegramAlertFormatter.formatSaleAlert(sampleInv, store.settings, { lang: 'bilingual', invoices: [sampleInv] });
+  assert.ok(msgBi.includes('🟡 DEPOSIT'), 'Partial payment should display DEPOSIT badge');
+  assert.ok(msgBi.includes('<blockquote>') && msgBi.includes('<pre>'), 'Must use Telegram native <blockquote> and <pre> formatting');
+  assert.ok(msgBi.includes('A&amp;B &lt;Design&gt; Studio'), 'Customer HTML special chars must be escaped for Telegram HTML');
+  assert.ok(msgBi.includes('Urgent &lt;VIP&gt;'), 'Notes HTML special chars must be escaped');
+  assert.ok(msgBi.includes('2×1.5m (3.00m²)'), 'Print dimensions must appear');
+  assert.ok(msgBi.includes('Grommets, Hemming'), 'Finishing details must appear');
+  assert.ok(msgBi.includes('VAT (10%)'), 'VAT 10% line must appear');
+  assert.ok(msgBi.includes('207,000 ៛'), 'KHR must be 100-riel rounded (50.49 * 4100 = 207,009 -> 207,000)');
+  assert.ok(msgBi.includes('BALANCE DUE: $25.49'), 'Balance due callout must appear for partial payments');
+  assert.ok(msgBi.includes('1 orders'), 'Today sales summary footer must appear');
+
+  const msgKh = TelegramAlertFormatter.formatSaleAlert({ ...sampleInv, paid_amount_usd: 50.49, balance_due_usd: 0 }, store.settings, { lang: 'kh' });
+  assert.ok(msgKh.includes('🟢 បានបង់គ្រប់'), 'Paid Khmer alert must display Khmer PAID badge');
+
+  const testPreview = TelegramAlertFormatter.formatTestAlert(store.settings, 'en');
+  assert.ok(testPreview.includes('🧪 TEST PREVIEW'), 'Test alert must render executive preview');
+
+  const readyMsg = TelegramAlertFormatter.formatPickupReadyAlert(sampleInv, store.settings, 'bilingual');
+  assert.ok(readyMsg.includes('ORDER READY FOR PICKUP') && readyMsg.includes('<blockquote>'), 'Pickup ready alert must use executive blockquote format');
+});
+
 console.log(`\n=============================================================`);
-console.log(`  PRINT SHOP V3 SUITE: ${passed}/9 PASSED (0 FAILED)`);
+console.log(`  PRINT SHOP V3 SUITE: ${passed}/10 PASSED (0 FAILED)`);
 console.log(`=============================================================\n`);
 process.exit(0);
