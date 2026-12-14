@@ -838,7 +838,7 @@
     SUPER_ADMIN: ['*'],
     ADMIN: [
       'dashboard', 'pos', 'production', 'quotations', 'customers', 'shift',
-      'inventory', 'invoices', 'debtors', 'products', 'categories',
+      'inventory', 'suppliers', 'invoices', 'debtors', 'products', 'categories',
       'reports', 'expenses', 'adjustments', 'settings',
       'POS_SELL', 'DISCOUNT_SMALL', 'DISCOUNT_RESTRICTED',
       'PRODUCT_CREATE_EDIT', 'PRODUCT_ARCHIVE', 'PRODUCT_CHANGE_PRICE',
@@ -848,7 +848,7 @@
     ],
     MANAGER: [
       'dashboard', 'pos', 'production', 'quotations', 'customers', 'shift',
-      'inventory', 'invoices', 'debtors', 'products', 'categories',
+      'inventory', 'suppliers', 'invoices', 'debtors', 'products', 'categories',
       'reports', 'expenses', 'adjustments',
       'POS_SELL', 'DISCOUNT_SMALL', 'DISCOUNT_RESTRICTED',
       'INVENTORY_ADJUST', 'VOID_INVOICE', 'REFUND_INVOICE',
@@ -864,7 +864,7 @@
       'EXPORT_REPORTS', 'AUDIT_VIEW'
     ],
     INVENTORY_STAFF: [
-      'dashboard', 'production', 'inventory', 'products', 'categories', 'adjustments',
+      'dashboard', 'production', 'inventory', 'suppliers', 'products', 'categories', 'adjustments',
       'INVENTORY_ADJUST'
     ]
   });
@@ -2290,7 +2290,568 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
+/* --- Module: js/features/print-shop-suite.js --- */
+/**
+ * Cambodia Print & Frame Pro POS — Commercial Print & Frame Shop Feature Suite
+ *
+ * Modular features included:
+ * 1. A4InvoiceRenderer       — Formal bilingual A4 Commercial / Tax Invoice (VAT 10% + KHQR + Signatures)
+ * 2. PrintShopBarcode        — Offline scannable Code-39 SVG barcode & price-tag sticker generator
+ * 3. SuppliersService        — Suppliers & Purchase Orders (PO) CRUD + 1-click Receive Stock
+ * 4. ProductionAlertHelper   — Finishing tags, pickup due date & 1-click "Order Ready" customer alert
+ * 5. StaffAnalyticsService   — Cashier sales leaderboard & top-product profit margin analytics
+ */
+(function (root) {
+  'use strict';
+
+  const SUPPLIERS_KEY = 'printpro_suppliers';
+  const PO_KEY = 'printpro_purchase_orders';
+
+  function esc(v) {
+    if (root.POS_SECURITY && root.POS_SECURITY.SanitizerService) {
+      return root.POS_SECURITY.SanitizerService.escapeHtml(v);
+    }
+    return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function genId(prefix) {
+    if (root.POS_SECURITY && root.POS_SECURITY.MoneyService) {
+      return root.POS_SECURITY.MoneyService.generateId(prefix);
+    }
+    return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+  }
+
+  // ========================================================================
+  // 1. CODE-39 SVG BARCODE & PRICE TAG STICKER GENERATOR (100% OFFLINE)
+  // ========================================================================
+  const CODE39_MAP = {
+    '0': 'nnnwwnwnn', '1': 'wnnwnnnnw', '2': 'nnwwnnnnw', '3': 'wnwwnnnnn',
+    '4': 'nnnwwnnnw', '5': 'wnnwwnnnn', '6': 'nnwwwnnnn', '7': 'nnnwnnwnw',
+    '8': 'wnnwnnwnn', '9': 'nnwwnnwnn', 'A': 'wnnnnwnnw', 'B': 'nnwnnwnnw',
+    'C': 'wnwnnwnnn', 'D': 'nnnnwwnnw', 'E': 'wnnnwwnnn', 'F': 'nnwnwwnnn',
+    'G': 'nnnnnwwnw', 'H': 'wnnnnwwnn', 'I': 'nnwnnwwnn', 'J': 'nnnnwwwnn',
+    'K': 'wnnnnnnww', 'L': 'nnwnnnnww', 'M': 'wnwnnnnwn', 'N': 'nnnnwnnww',
+    'O': 'wnnnwnnwn', 'P': 'nnwnwnnwn', 'Q': 'nnnnnnwww', 'R': 'wnnnnnwwn',
+    'S': 'nnwnnnwwn', 'T': 'nnnnwnwwn', 'U': 'wwnnnnnnw', 'V': 'nwwnnnnnw',
+    'W': 'wwwnnnnnn', 'X': 'nwnnwnnnw', 'Y': 'wwnnwnnnn', 'Z': 'nwwnwnnnn',
+    '-': 'nwnnnnwnw', '.': 'wwnnnnwnn', ' ': 'nwwnnnwnn', '$': 'nwnwnwnnn',
+    '/': 'nwnwnnnwn', '+': 'nwnnnwnwn', '%': 'nnnwnwnwn', '*': 'nwnnwnwnn'
+  };
+
+  class PrintShopBarcode {
+    static sanitizeCode(raw) {
+      const clean = String(raw || 'SKU-0001').toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '').trim();
+      return (clean || 'SKU-0001').slice(0, 24);
+    }
+
+    static generateCode39Svg(code, { height = 42, narrow = 1.5, wide = 3.6 } = {}) {
+      const clean = this.sanitizeCode(code);
+      const encoded = `*${clean}*`;
+      let x = 6;
+      const rects = [];
+      for (let i = 0; i < encoded.length; i++) {
+        const pattern = CODE39_MAP[encoded[i]] || CODE39_MAP['-'];
+        for (let j = 0; j < pattern.length; j++) {
+          const w = pattern[j] === 'w' ? wide : narrow;
+          if (j % 2 === 0) {
+            rects.push(`<rect x="${x.toFixed(1)}" y="2" width="${w.toFixed(1)}" height="${height}" fill="#0f172a"/>`);
+          }
+          x += w;
+        }
+        x += narrow; // inter-character gap
+      }
+      const totalWidth = Math.ceil(x + 6);
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} ${height + 16}" style="width:100%;max-width:200px;height:auto;display:block;margin:0 auto;">
+        <rect width="${totalWidth}" height="${height + 16}" fill="#ffffff"/>
+        ${rects.join('')}
+        <text x="${(totalWidth / 2).toFixed(1)}" y="${height + 13}" text-anchor="middle" font-family="monospace" font-size="10" font-weight="700" fill="#0f172a">${esc(clean)}</text>
+      </svg>`;
+    }
+
+    static generateLabelSheetHtml(products, settings, formatKHR) {
+      const shopName = esc((settings && (settings.shop_name_en || settings.shop_name_kh)) || 'Cambodia Print & Frame Pro');
+      const rate = (settings && settings.exchange_rate_khr) || 4100;
+      const cards = (products || []).map(p => {
+        const code = p.barcode || p.sku || p.id;
+        const priceUsd = Number(p.price_usd || 0);
+        const unitSuffix = p.pricing_type === 'AREA_BASED' ? '/m²' : '';
+        const khrStr = formatKHR ? formatKHR(priceUsd, rate) : `${Math.round((priceUsd * rate) / 100) * 100}៛`;
+        return `
+          <div class="barcode-label-card" style="width: 210px; border: 1.5px solid #0f172a; border-radius: 6px; padding: 8px 10px; background: #fff; color: #0f172a; page-break-inside: avoid; display: flex; flex-direction: column; gap: 3px;">
+            <div style="font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; color: #475569; text-align: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px;">${shopName}</div>
+            <div style="font-size: 11px; font-weight: 700; line-height: 1.3; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(p.name_kh || p.name_en)}</div>
+            <div style="font-size: 9.5px; color: #64748b; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${esc(p.name_en || '')}</div>
+            <div style="display: flex; justify-content: center; align-items: baseline; gap: 6px; margin: 2px 0;">
+              <span style="font-size: 15px; font-weight: 900; color: #0f172a; font-variant-numeric: tabular-nums;">$${priceUsd.toFixed(2)}${unitSuffix}</span>
+              <span style="font-size: 10px; font-weight: 600; color: #475569; font-variant-numeric: tabular-nums;">${esc(khrStr)}</span>
+            </div>
+            ${this.generateCode39Svg(code, { height: 34 })}
+          </div>
+        `;
+      }).join('');
+      return `<div class="barcode-label-grid" style="display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-start; padding: 8px; background: #fff;">${cards}</div>`;
+    }
+  }
+
+  // ========================================================================
+  // 2. FORMAL A4 COMMERCIAL / TAX INVOICE RENDERER (BILINGUAL + VAT 10%)
+  // ========================================================================
+  class A4InvoiceRenderer {
+    static renderHtml(inv, settings, i18n, QRGenerator) {
+      const s = settings || {};
+      const shopKh = esc(s.shop_name_kh || 'ខេមបូឌា ព្រីន & ហ្វ្រេម ប្រូ');
+      const shopEn = esc(s.shop_name_en || 'CAMBODIA PRINT & FRAME PRO');
+      const addrKh = esc(s.address_kh || '');
+      const addrEn = esc(s.address_en || 'Phnom Penh, Cambodia');
+      const phone = esc(s.phone || '');
+      const vatTin = esc(s.vat_tin || '');
+      const rate = inv.exchange_rate_snapshot || inv.exchange_rate || s.exchange_rate_khr || 4100;
+      const safeLogo = (root.POS_SECURITY && root.POS_SECURITY.SanitizerService)
+        ? root.POS_SECURITY.SanitizerService.sanitizeImageUrl(s.shop_logo || '')
+        : '';
+
+      const taxUsd = Number(inv.tax_usd || 0);
+      const refundedUsd = Number(inv.refunded_usd || 0);
+      const isTaxInvoice = taxUsd > 0 || Boolean(s.vat_enabled && inv.tax_rate_percent > 0);
+      const statusColor = inv.status === 'CANCELLED' ? '#b91c1c'
+        : (inv.payment_status === 'PAID' ? '#047857' : (inv.payment_status === 'PARTIAL' ? '#b45309' : '#b91c1c'));
+      const statusText = inv.status === 'CANCELLED' ? 'VOIDED / លុបចោល'
+        : (refundedUsd > 0 ? `${inv.payment_status} (REFUNDED $${refundedUsd.toFixed(2)})` : inv.payment_status);
+
+      const rowsHtml = (inv.items || []).map((item, idx) => {
+        const dims = (item.width_meters && item.height_meters)
+          ? `<div style="font-size:10.5px;color:#0f766e;font-weight:600;">📐 ${item.width_meters}m × ${item.height_meters}m (${item.area_sqm || ''}m²)</div>`
+          : '';
+        const finishTags = Array.isArray(item.finishing) && item.finishing.length > 0
+          ? `<div style="font-size:10px;color:#475569;">Finish: ${esc(item.finishing.join(', '))}</div>`
+          : '';
+        const frameColor = item.frame_color ? `<div style="font-size:10px;color:#475569;">Frame: ${esc(item.frame_color)}</div>` : '';
+        const pickup = item.pickup_due ? `<div style="font-size:10px;color:#b45309;font-weight:600;">Pickup: ${esc(item.pickup_due)}</div>` : '';
+        const note = item.notes || item.note ? `<div style="font-size:10px;color:#64748b;font-style:italic;">Note: ${esc(item.notes || item.note)}</div>` : '';
+        return `
+          <tr style="border-bottom: 1px solid #e2e8f0; page-break-inside: avoid;">
+            <td style="padding: 8px 6px; text-align: center; color: #64748b; font-weight: 600;">${idx + 1}</td>
+            <td style="padding: 8px 6px;">
+              <div style="font-weight: 700; color: #0f172a; font-size: 12px;">${esc(item.product_name_kh || item.name_kh || item.product_name_en || item.name_en || 'Item')}</div>
+              ${item.product_name_en && item.product_name_en !== item.product_name_kh ? `<div style="font-size: 10.5px; color: #475569;">${esc(item.product_name_en)}</div>` : ''}
+              ${dims}${finishTags}${frameColor}${pickup}${note}
+            </td>
+            <td style="padding: 8px 6px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums;">${item.quantity || 1}</td>
+            <td style="padding: 8px 6px; text-align: right; font-variant-numeric: tabular-nums;">$${Number(item.unit_price_usd || 0).toFixed(2)}</td>
+            <td style="padding: 8px 6px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums;">$${Number(item.subtotal_usd || 0).toFixed(2)}</td>
+          </tr>
+        `;
+      }).join('');
+
+      const khqrBlock = (QRGenerator && typeof QRGenerator.renderShopKHQRHtml === 'function' && inv.balance_due_usd > 0)
+        ? `<div style="transform: scale(0.86); transform-origin: top left;">${QRGenerator.renderShopKHQRHtml({ amountUsd: inv.balance_due_usd, billNumber: inv.id, size: 110 })}</div>`
+        : (QRGenerator && typeof QRGenerator.renderShopKHQRHtml === 'function'
+          ? `<div style="transform: scale(0.86); transform-origin: top left;">${QRGenerator.renderShopKHQRHtml({ amountUsd: inv.grand_total_usd, billNumber: inv.id, size: 110 })}</div>`
+          : '');
+
+      return `
+        <div class="invoice-a4-sheet" style="max-width: 760px; margin: 0 auto; background: #ffffff; color: #0f172a; padding: 28px 30px; border: 1px solid #cbd5e1; border-radius: 8px; font-family: 'Kantumruy Pro', 'Inter', sans-serif; font-size: 12px; line-height: 1.55;">
+          <!-- Header -->
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 16px; gap: 16px;">
+            <div style="display: flex; gap: 12px; align-items: center;">
+              ${safeLogo ? `<img src="${esc(safeLogo)}" alt="Logo" style="width: 56px; height: 56px; object-fit: contain; border-radius: 6px; border: 1px solid #e2e8f0; padding: 3px;" />` : `<div style="width: 48px; height: 48px; border-radius: 8px; background: #1d4ed8; color: #fff; font-weight: 900; font-size: 18px; display: flex; align-items: center; justify-content: center;">PF</div>`}
+              <div>
+                <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${shopKh}</div>
+                <div style="font-size: 12.5px; font-weight: 700; color: #1d4ed8;">${shopEn}</div>
+                <div style="font-size: 11px; color: #475569; margin-top: 2px;">${addrKh ? `${addrKh} · ` : ''}${addrEn}</div>
+                <div style="font-size: 11px; color: #475569;">Tel: ${phone || 'N/A'}${vatTin ? ` · VAT TIN: <strong>${vatTin}</strong>` : ''}</div>
+              </div>
+            </div>
+            <div style="text-align: right;">
+              <div style="font-size: 17px; font-weight: 900; color: #0f172a;">${isTaxInvoice ? 'វិក្កយបត្រអាករ / TAX INVOICE' : 'វិក្កយបត្រ / COMMERCIAL INVOICE'}</div>
+              <div style="font-size: 13px; font-weight: 800; color: #1d4ed8; margin-top: 2px; font-variant-numeric: tabular-nums;">#${esc(inv.id)}</div>
+              <div style="display: inline-block; margin-top: 4px; padding: 2px 10px; border-radius: 999px; font-size: 10.5px; font-weight: 800; border: 1px solid ${statusColor}; color: ${statusColor};">${esc(statusText)}</div>
+            </div>
+          </div>
+
+          <!-- Customer & Metadata -->
+          <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; margin-bottom: 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px 14px;">
+            <div>
+              <div style="font-size: 10.5px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 3px;">អតិថិជន / Bill To</div>
+              <div style="font-size: 13.5px; font-weight: 800; color: #0f172a;">${esc(inv.customer_name || 'Walk-in Customer')}</div>
+              <div style="font-size: 11.5px; color: #475569;">📞 ${esc(inv.customer_phone || 'N/A')}</div>
+            </div>
+            <div style="font-size: 11.5px; display: flex; flex-direction: column; gap: 2px;">
+              <div style="display: flex; justify-content: space-between;"><span style="color:#64748b;">កាលបរិច្ឆេទ / Date:</span><strong>${new Date(inv.created_at).toLocaleString()}</strong></div>
+              <div style="display: flex; justify-content: space-between;"><span style="color:#64748b;">អ្នកលក់ / Cashier:</span><strong>${esc(inv.cashier_name || 'Staff')}</strong></div>
+              <div style="display: flex; justify-content: space-between;"><span style="color:#64748b;">អត្រាប្តូរប្រាក់ / Rate:</span><strong>1$ = ${Number(rate).toLocaleString()}៛</strong></div>
+              <div style="display: flex; justify-content: space-between;"><span style="color:#64748b;">ការទូទាត់ / Method:</span><strong>${esc(inv.payment_method || 'CASH')}</strong></div>
+            </div>
+          </div>
+
+          <!-- Line Items Table -->
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 11.5px;">
+            <thead>
+              <tr style="background: #0f172a; color: #ffffff;">
+                <th style="padding: 8px 6px; width: 36px; text-align: center;">#</th>
+                <th style="padding: 8px 6px; text-align: left;">បរិយាយទំនិញ & ទំហំ / Description & Specs</th>
+                <th style="padding: 8px 6px; width: 58px; text-align: center;">ចំនួន / Qty</th>
+                <th style="padding: 8px 6px; width: 92px; text-align: right;">តម្លៃរាយ / Price</th>
+                <th style="padding: 8px 6px; width: 98px; text-align: right;">សរុប / Total</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+
+          <!-- Bottom Summary & KHQR -->
+          <div style="display: grid; grid-template-columns: 1fr 270px; gap: 18px; align-items: start;">
+            <div>
+              ${inv.notes ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;font-size:11px;margin-bottom:10px;"><strong>ចំណាំ / Notes:</strong> ${esc(inv.notes)}</div>` : ''}
+              ${khqrBlock}
+            </div>
+            <div style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px 14px; background: #f8fafc; font-variant-numeric: tabular-nums;">
+              <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>សរុបរង / Subtotal</span><strong>$${Number(inv.subtotal_usd || 0).toFixed(2)}</strong></div>
+              ${Number(inv.discount_usd || 0) > 0 ? `<div style="display: flex; justify-content: space-between; padding: 3px 0; color: #b91c1c;"><span>បញ្ចុះតម្លៃ / Discount</span><strong>-$${Number(inv.discount_usd).toFixed(2)}</strong></div>` : ''}
+              ${taxUsd > 0 ? `<div style="display: flex; justify-content: space-between; padding: 3px 0; color: #0369a1;"><span>អាករ VAT (${inv.tax_rate_percent || 10}%)</span><strong>+$${taxUsd.toFixed(2)}</strong></div>` : ''}
+              <div style="display: flex; justify-content: space-between; padding: 8px 0 3px 0; margin-top: 4px; border-top: 2px solid #0f172a; font-size: 15px; font-weight: 900;">
+                <span>សរុប / Grand Total</span>
+                <span style="color: #1d4ed8;">$${Number(inv.grand_total_usd || 0).toFixed(2)}</span>
+              </div>
+              <div style="text-align: right; font-size: 12px; font-weight: 700; color: #475569; margin-bottom: 8px;">${i18n.formatKHR(inv.grand_total_usd || 0, rate)}</div>
+              <div style="display: flex; justify-content: space-between; padding: 3px 0; border-top: 1px dashed #cbd5e1; padding-top: 6px;"><span>បានបង់ / Paid</span><strong>$${Number(inv.paid_amount_usd || 0).toFixed(2)}</strong></div>
+              ${refundedUsd > 0 ? `<div style="display: flex; justify-content: space-between; padding: 3px 0; color: #b45309;"><span>សងប្រាក់វិញ / Refunded</span><strong>-$${refundedUsd.toFixed(2)}</strong></div>` : ''}
+              <div style="display: flex; justify-content: space-between; padding: 3px 0; font-weight: 800; color: ${Number(inv.balance_due_usd || 0) > 0 ? '#b91c1c' : '#047857'};">
+                <span>នៅខ្វះ / Balance Due</span>
+                <span>$${Number(inv.balance_due_usd || 0).toFixed(2)}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Signatures -->
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 28px; padding-top: 16px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 11.5px;">
+            <div>
+              <div style="font-weight: 700; color: #0f172a;">ហត្ថលេខាអតិថិជន / Buyer's Signature</div>
+              <div style="height: 44px;"></div>
+              <div style="border-top: 1px dashed #94a3b8; width: 70%; margin: 0 auto; padding-top: 4px; color: #64748b;">ឈ្មោះ & កាលបរិច្ឆេទ / Name & Date</div>
+            </div>
+            <div>
+              <div style="font-weight: 700; color: #0f172a;">ហត្ថលេខាអ្នកលក់ / Seller's Signature</div>
+              <div style="height: 44px;"></div>
+              <div style="border-top: 1px dashed #94a3b8; width: 70%; margin: 0 auto; padding-top: 4px; color: #64748b;">${esc(inv.cashier_name || shopEn)}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  // ========================================================================
+  // 3. SUPPLIERS & PURCHASE ORDERS SERVICE (1-CLICK RECEIVE STOCK)
+  // ========================================================================
+  class SuppliersService {
+    static loadSuppliers() {
+      const se = root.POS_SECURITY && root.POS_SECURITY.StorageEngine;
+      const list = se ? se.readJson(SUPPLIERS_KEY, null) : null;
+      if (Array.isArray(list)) return list;
+      const defaults = [
+        { id: 'sup_pp_vinyl', name: 'Phnom Penh Sign & Vinyl Supply', contact: 'Sokha Meng', phone: '012 889 900', specialty: 'Vinyl Rolls & Sticker Media', notes: 'Main 500g banner roll distributor', active: true, created_at: new Date().toISOString() },
+        { id: 'sup_angkor_frame', name: 'Angkor Molding & Frame Co.', contact: 'Vanna Lim', phone: '016 554 321', specialty: 'Aluminum & Wood Frames, Acrylic', notes: 'Net 15 credit terms', active: true, created_at: new Date().toISOString() }
+      ];
+      if (se) se.writeJson(SUPPLIERS_KEY, defaults);
+      return defaults;
+    }
+
+    static saveSuppliers(list) {
+      const se = root.POS_SECURITY && root.POS_SECURITY.StorageEngine;
+      return se ? se.writeJson(SUPPLIERS_KEY, list) : { ok: false };
+    }
+
+    static loadPurchaseOrders() {
+      const se = root.POS_SECURITY && root.POS_SECURITY.StorageEngine;
+      const list = se ? se.readJson(PO_KEY, null) : null;
+      return Array.isArray(list) ? list : [];
+    }
+
+    static savePurchaseOrders(list) {
+      const se = root.POS_SECURITY && root.POS_SECURITY.StorageEngine;
+      return se ? se.writeJson(PO_KEY, list) : { ok: false };
+    }
+
+    static upsertSupplier(data) {
+      const list = this.loadSuppliers();
+      const now = new Date().toISOString();
+      const name = String(data.name || '').trim();
+      if (!name) return { ok: false, error: 'Supplier name is required.' };
+      if (data.id) {
+        const idx = list.findIndex(s => s.id === data.id);
+        if (idx !== -1) {
+          list[idx] = { ...list[idx], ...data, name, updated_at: now };
+          const wr = this.saveSuppliers(list);
+          return wr.ok ? { ok: true, supplier: list[idx] } : wr;
+        }
+      }
+      const created = {
+        id: genId('sup'),
+        name,
+        contact: String(data.contact || '').trim(),
+        phone: String(data.phone || '').trim(),
+        specialty: String(data.specialty || '').trim(),
+        notes: String(data.notes || '').trim(),
+        active: true,
+        created_at: now,
+        updated_at: now
+      };
+      list.unshift(created);
+      const wr = this.saveSuppliers(list);
+      return wr.ok ? { ok: true, supplier: created } : wr;
+    }
+
+    static createPurchaseOrder(data, actor) {
+      const qty = parseFloat(data.quantity) || 0;
+      const unitCost = parseFloat(data.unit_cost_usd) || 0;
+      if (!data.supplier_id || !data.material_id || qty <= 0 || unitCost < 0) {
+        return { ok: false, error: 'Supplier, Material, positive Quantity, and valid Unit Cost are required.' };
+      }
+      const money = root.POS_SECURITY && root.POS_SECURITY.MoneyService;
+      const totalUsd = money
+        ? money.fromCents(money.mulCents(money.toCents(unitCost), qty))
+        : Math.round(qty * unitCost * 100) / 100;
+      const now = new Date().toISOString();
+      const po = {
+        id: `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`,
+        supplier_id: data.supplier_id,
+        supplier_name: String(data.supplier_name || '').trim(),
+        material_id: data.material_id,
+        material_name: String(data.material_name || '').trim(),
+        quantity: qty,
+        unit: String(data.unit || 'unit'),
+        unit_cost_usd: unitCost,
+        total_cost_usd: totalUsd,
+        payment_status: data.payment_status === 'PAID' ? 'PAID' : 'UNPAID',
+        status: 'ORDERED',
+        invoice_ref: String(data.invoice_ref || '').trim(),
+        notes: String(data.notes || '').trim(),
+        created_by: actor ? actor.name : 'Admin',
+        created_at: now,
+        received_at: null
+      };
+      const list = this.loadPurchaseOrders();
+      list.unshift(po);
+      const wr = this.savePurchaseOrders(list);
+      return wr.ok ? { ok: true, po } : wr;
+    }
+
+    static receivePurchaseOrder(poId, store, repo) {
+      const list = this.loadPurchaseOrders();
+      const idx = list.findIndex(p => p.id === poId);
+      if (idx === -1) return { ok: false, error: 'Purchase order not found.' };
+      const po = list[idx];
+      if (po.status === 'RECEIVED') return { ok: false, error: 'Stock for this PO was already received.' };
+
+      const matIdx = (store.materials || []).findIndex(m => m.id === po.material_id);
+      if (matIdx === -1) return { ok: false, error: 'Linked material not found in Inventory.' };
+
+      const now = new Date().toISOString();
+      const mat = { ...store.materials[matIdx] };
+      const qtyBefore = Number(mat.current_stock || 0);
+      const qtyAfter = Math.round((qtyBefore + Number(po.quantity)) * 1000) / 1000;
+      mat.current_stock = qtyAfter;
+      if (po.unit_cost_usd > 0) mat.cost_usd = po.unit_cost_usd;
+      mat.updated_at = now;
+
+      const movement = {
+        id: genId('mov'),
+        timestamp: now,
+        material_id: mat.id,
+        material_name_en: mat.name_en,
+        material_name_kh: mat.name_kh,
+        movement_type: 'STOCK_IN',
+        quantity_before: qtyBefore,
+        quantity_changed: Number(po.quantity),
+        quantity_after: qtyAfter,
+        user_id: store.currentUser ? store.currentUser.id : 'admin',
+        reason: `Received PO ${po.id} from ${po.supplier_name}${po.invoice_ref ? ` (Ref: ${po.invoice_ref})` : ''}`,
+        reference_id: po.id,
+        created_at: now
+      };
+
+      const nextMaterials = [...store.materials];
+      nextMaterials[matIdx] = mat;
+      const nextMovements = [movement, ...(store.movements || [])];
+      po.status = 'RECEIVED';
+      po.received_at = now;
+      list[idx] = po;
+
+      const se = root.POS_SECURITY && root.POS_SECURITY.StorageEngine;
+      const writeRes = se ? se.writeAtomicSync([
+        { key: 'printpro_materials', value: nextMaterials },
+        { key: 'printpro_movements', value: nextMovements },
+        { key: PO_KEY, value: list }
+      ]) : { ok: false, error: 'StorageEngine unavailable' };
+
+      if (!writeRes.ok) return writeRes;
+      store.materials = nextMaterials;
+      store.movements = nextMovements;
+      store.emit('inventory:updated', { materials: store.materials });
+
+      if (root.POS_SECURITY && root.POS_SECURITY.AuditLogService) {
+        root.POS_SECURITY.AuditLogService.record({
+          action: 'PO_STOCK_RECEIVED',
+          entityType: 'PURCHASE_ORDER',
+          entityId: po.id,
+          previousValues: { stock: qtyBefore },
+          updatedValues: { stock: qtyAfter, added: po.quantity, unit_cost_usd: po.unit_cost_usd },
+          actor: store.currentUser,
+          reason: `Received ${po.quantity} ${po.unit} of ${mat.name_en} from ${po.supplier_name}`,
+          result: 'SUCCESS'
+        });
+      }
+      return { ok: true, po, material: mat };
+    }
+
+    static markPurchaseOrderPaid(poId, store) {
+      const list = this.loadPurchaseOrders();
+      const idx = list.findIndex(p => p.id === poId);
+      if (idx === -1) return { ok: false, error: 'PO not found.' };
+      if (list[idx].payment_status === 'PAID') return { ok: false, error: 'PO is already marked PAID.' };
+      list[idx].payment_status = 'PAID';
+      list[idx].paid_at = new Date().toISOString();
+      const wr = this.savePurchaseOrders(list);
+      if (!wr.ok) return wr;
+
+      // Record corresponding shop expense for accurate P&L
+      if (typeof store.addExpense === 'function') {
+        store.addExpense({
+          title: `Supplier PO ${list[idx].id}: ${list[idx].supplier_name} (${list[idx].material_name})`,
+          category: 'MATERIALS',
+          amount_usd: list[idx].total_cost_usd,
+          payment_method: 'BANK_TRANSFER',
+          notes: `Paid supplier invoice ${list[idx].invoice_ref || list[idx].id}`
+        });
+      }
+      return { ok: true, po: list[idx] };
+    }
+  }
+
+  // ========================================================================
+  // 4. ORDER READY PICKUP MESSAGE HELPER (KH + EN)
+  // ========================================================================
+  class ProductionAlertHelper {
+    static buildPickupReadyMessage(inv, settings, i18n) {
+      const s = settings || {};
+      const shopKh = s.shop_name_kh || 'Cambodia Print & Frame Pro';
+      const shopEn = s.shop_name_en || 'Cambodia Print & Frame Pro';
+      const rate = inv.exchange_rate_snapshot || inv.exchange_rate || s.exchange_rate_khr || 4100;
+      const balUsd = Number(inv.balance_due_usd || 0);
+      const balKhr = i18n ? i18n.formatKHR(balUsd, rate) : `${Math.round((balUsd * rate) / 100) * 100}៛`;
+      const itemsText = (inv.items || []).map((it, i) => `  ${i + 1}. ${it.product_name_kh || it.name_kh || it.product_name_en} (×${it.quantity || 1})`).join('\n');
+
+      return [
+        `✅ <b>ការងារព្រីនរួចរាល់ហើយ! / YOUR ORDER IS READY FOR PICKUP!</b>`,
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `🏪 <b>${esc(shopKh)}</b> (${esc(shopEn)})`,
+        `🧾 <b>Invoice / Job #:</b> ${esc(inv.id)}`,
+        `👤 <b>Customer:</b> ${esc(inv.customer_name || 'Customer')}`,
+        `📦 <b>Items:</b>\n${esc(itemsText)}`,
+        balUsd > 0
+          ? `💰 <b>នៅខ្វះ / Balance Due:</b> $${balUsd.toFixed(2)} (${esc(balKhr)})`
+          : `💚 <b>Status:</b> បានទូទាត់រួចរាល់ / Fully Paid`,
+        s.phone ? `📞 <b>Shop Tel:</b> ${esc(s.phone)}` : '',
+        `សូមអញ្ជើញមកទទួលទំនិញ។ សូមអរគុណ! / Ready for pickup. Thank you!`
+      ].filter(Boolean).join('\n');
+    }
+  }
+
+  // ========================================================================
+  // 5. STAFF SALES & PRODUCT PROFIT MARGIN ANALYTICS
+  // ========================================================================
+  class StaffAnalyticsService {
+    static compute(invoices, products, materials) {
+      const valid = (invoices || []).filter(i => i && i.status !== 'CANCELLED');
+      const byStaff = new Map();
+      const byProduct = new Map();
+
+      for (const inv of valid) {
+        const staffKey = inv.cashier_id || inv.cashier_name || 'staff';
+        if (!byStaff.has(staffKey)) {
+          byStaff.set(staffKey, {
+            id: staffKey,
+            name: inv.cashier_name || 'Staff',
+            orders: 0,
+            grossUsd: 0,
+            discountUsd: 0,
+            netSalesUsd: 0,
+            collectedUsd: 0
+          });
+        }
+        const st = byStaff.get(staffKey);
+        st.orders += 1;
+        st.grossUsd += Number(inv.subtotal_usd || 0);
+        st.discountUsd += Number(inv.discount_usd || 0);
+        st.netSalesUsd += Number(inv.grand_total_usd || 0) - Number(inv.refunded_usd || 0);
+        st.collectedUsd += Math.max(0, Number(inv.paid_amount_usd || 0) - Number(inv.refunded_usd || 0));
+
+        for (const it of (inv.items || [])) {
+          const pKey = it.product_id || it.product_name_en || it.product_name_kh || 'item';
+          if (!byProduct.has(pKey)) {
+            byProduct.set(pKey, {
+              id: pKey,
+              name: it.product_name_en || it.product_name_kh || it.name_en || 'Product',
+              nameKh: it.product_name_kh || it.name_kh || '',
+              qtySold: 0,
+              revenueUsd: 0,
+              estCostUsd: 0
+            });
+          }
+          const pr = byProduct.get(pKey);
+          const qty = Number(it.quantity || 1);
+          pr.qtySold += qty;
+          pr.revenueUsd += Number(it.subtotal_usd || 0);
+
+          // Estimate material COGS from linked material or custom components
+          if (Array.isArray(it.components) && it.components.length > 0) {
+            for (const c of it.components) {
+              const mat = (materials || []).find(m => m.id === c.material_id);
+              if (mat) pr.estCostUsd += Number(c.qty || 0) * qty * Number(mat.cost_usd || 0);
+            }
+          } else {
+            const prod = (products || []).find(p => p.id === it.product_id);
+            const mat = prod && prod.linked_material_id ? (materials || []).find(m => m.id === prod.linked_material_id) : null;
+            if (mat) {
+              const mult = it.area_sqm ? Number(it.area_sqm) : Number(prod.stock_deduction_qty || 1);
+              pr.estCostUsd += mult * qty * Number(mat.cost_usd || 0);
+            }
+          }
+        }
+      }
+
+      const staffRows = Array.from(byStaff.values())
+        .map(r => ({ ...r, avgTicketUsd: r.orders > 0 ? r.netSalesUsd / r.orders : 0 }))
+        .sort((a, b) => b.netSalesUsd - a.netSalesUsd);
+
+      const productRows = Array.from(byProduct.values())
+        .map(p => {
+          const profitUsd = p.revenueUsd - p.estCostUsd;
+          const marginPct = p.revenueUsd > 0 ? (profitUsd / p.revenueUsd) * 100 : 0;
+          return { ...p, profitUsd, marginPct };
+        })
+        .sort((a, b) => b.revenueUsd - a.revenueUsd)
+        .slice(0, 10);
+
+      return { staffRows, productRows };
+    }
+  }
+
+  root.POS_FEATURES = {
+    PrintShopBarcode,
+    A4InvoiceRenderer,
+    SuppliersService,
+    ProductionAlertHelper,
+    StaffAnalyticsService
+  };
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = root.POS_FEATURES;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+
 /* === END MODULAR SECURITY CORE === */
+
+
 
 
 
@@ -2699,6 +3260,7 @@
       menu_production: "Production Jobs",
       menu_quotations: "Quotations",
       menu_expenses: "Expenses",
+      menu_suppliers: "Suppliers & PO",
       set_tab_coupons: "Promo Coupons",
       pos_hold_cart: "Hold",
       pos_held_carts: "Held",
@@ -3047,6 +3609,7 @@
       menu_production: "ការងារផលិតកម្មជាង",
       menu_quotations: "សម្រង់តម្លៃ",
       menu_expenses: "ចំណាយហាង",
+      menu_suppliers: "អ្នកផ្គត់ផ្គង់ & ទិញចូល",
       set_tab_coupons: "កូដបញ្ចុះតម្លៃ",
       pos_hold_cart: "ផ្អាកសិន",
       pos_held_carts: "កំពុងផ្អាក",
@@ -3450,7 +4013,10 @@
       const loyaltyCents = Math.max(0, _SEC.MoneyService.toCents(options.loyalty_discount_usd || 0));
       const totalDiscountCents = Math.min(subtotalCents, _SEC.MoneyService.addCents(manualDiscountCents, couponCents, loyaltyCents));
 
-      const grandTotalCents = Math.max(0, _SEC.MoneyService.subCents(subtotalCents, totalDiscountCents));
+      const taxableCents = Math.max(0, _SEC.MoneyService.subCents(subtotalCents, totalDiscountCents));
+      const taxRatePct = options.apply_vat ? (Number(options.tax_rate_percent) || 10) : 0;
+      const taxCents = taxRatePct > 0 ? _SEC.MoneyService.percentOfCents(taxableCents, taxRatePct) : 0;
+      const grandTotalCents = _SEC.MoneyService.addCents(taxableCents, taxCents);
       const depositCents = Math.max(0, _SEC.MoneyService.toCents(depositUsd));
       const payCheck = _SEC.MoneyService.validatePaymentAmount(depositCents, grandTotalCents, { allowPartial: true });
       const effectiveDiscountPct = subtotalCents > 0 ? Number(((totalDiscountCents / subtotalCents) * 100).toFixed(2)) : 0;
@@ -3466,6 +4032,9 @@
         manual_discount_usd: _SEC.MoneyService.fromCents(manualDiscountCents),
         coupon_discount_usd: _SEC.MoneyService.fromCents(couponCents),
         loyalty_discount_usd: _SEC.MoneyService.fromCents(loyaltyCents),
+        tax_rate_percent: taxRatePct,
+        tax_cents: taxCents,
+        tax_usd: _SEC.MoneyService.fromCents(taxCents),
         grand_total_cents: grandTotalCents,
         grand_total_usd: _SEC.MoneyService.fromCents(grandTotalCents),
         grand_total_khr: _SEC.MoneyService.usdCentsToKhr(grandTotalCents, rate, true),
@@ -3707,7 +4276,12 @@
         rate_usd: item.rate_usd || item.unit_price_usd,
         quantity: parseInt(item.quantity, 10) || 1,
         unit_price_usd: item.unit_price_usd,
-        subtotal_usd: item.total_usd
+        subtotal_usd: item.total_usd,
+        finishing: Array.isArray(item.finishing) ? item.finishing : [],
+        frame_color: item.frame_color || '',
+        pickup_due: item.pickup_due || '',
+        artwork_ref: item.artwork_ref || '',
+        notes: item.notes || item.note || ''
       }));
 
       return {
@@ -5306,6 +5880,8 @@
         loyalty_discount_usd: 0,
         deposit_usd: 0,
         payment_method: 'CASH',
+        apply_vat: false,
+        tax_rate_percent: 10,
         source_quotation_id: '',
         notes: ''
       };
@@ -5433,26 +6009,14 @@
     }
 
     resetAllPasswords() {
-      const defaultHashes = {
-        usr_superadmin: 'cc9015cae3be92d8197485724e8597449f0750bb3948ae72c6a831e9428e84c6', // 1234
-        usr_admin: 'c9f87d2e743c9e6b5a50b5ba051be1999ed3b6beb98aef113d9321040b46601b',      // 1111
-        usr_cashier: 'f9e33b14fc06f22516da7f4ff77489f76b0067a12cb849bc17f352563a90428d',    // 2222
-        usr_stock: 'd26510774141c9b32436e96c582904797fb089c8b02423368dc14fa9449bb58d'      // 3333
-      };
-
-      this.users.forEach(u => {
-        u.pin_hash = defaultHashes[u.id] || 'cc9015cae3be92d8197485724e8597449f0750bb3948ae72c6a831e9428e84c6';
-        delete u.pin;
-        delete u.password;
-        delete u.password_hash;
+      SecurityAuditLog.record({
+        action: 'MASS_PASSWORD_RESET_BLOCKED',
+        severity: 'DANGER',
+        entityType: 'USER',
+        reason: 'Disabled insecure mass default-password reset method',
+        result: 'DENIED'
       });
-
-      repo.saveUsers(this.users);
-      if (typeof BruteForceDefender !== 'undefined') {
-        BruteForceDefender.reset();
-      }
-      this.emit('users:updated', this.users);
-      return true;
+      return false;
     }
 
     on(eventName, listener) { this.events.addEventListener(eventName, listener); }
@@ -6278,11 +6842,20 @@
             name_kh: customOptions.name_kh || product.name_kh,
             image_url: product.image_url || null,
             pricing_type: 'FIXED',
+            width_meters: customOptions.width_meters || null,
+            height_meters: customOptions.height_meters || null,
+            area_sqm: customOptions.area_sqm || null,
+            perimeter_meters: customOptions.perimeter_meters || null,
+            finishing: Array.isArray(customOptions.finishing) ? customOptions.finishing : [],
+            frame_color: customOptions.frame_color || '',
+            pickup_due: customOptions.pickup_due || '',
+            artwork_ref: customOptions.artwork_ref || '',
             unit_price_usd: unitPrice,
             quantity: qty,
             total_usd: Math.round(unitPrice * qty * 100) / 100,
             components: components,
-            note: customOptions.note || ''
+            note: customOptions.note || '',
+            notes: customOptions.notes || customOptions.note || ''
           });
         }
       }
@@ -6381,6 +6954,12 @@
       this.emit('cart:updated', { cart: this.cart, totals: this.getCartTotals() });
     }
 
+    setCartVat(enabled, ratePct = 10) {
+      this.cart.apply_vat = Boolean(enabled);
+      this.cart.tax_rate_percent = Math.max(0, Math.min(30, parseFloat(ratePct) || 10));
+      this.emit('cart:updated', { cart: this.cart, totals: this.getCartTotals() });
+    }
+
     getCartTotals() {
       const exchangeRate = this.settings.exchange_rate_khr || 4100;
       return PricingEngine.calculateCartTotals(
@@ -6390,6 +6969,8 @@
         exchangeRate,
         {
           discount_type: this.cart.discount_type,
+        apply_vat: Boolean(this.cart.apply_vat),
+        tax_rate_percent: this.cart.tax_rate_percent || 10,
           discount_percent: this.cart.discount_percent,
           coupon_discount_usd: this.cart.coupon_discount_usd,
           loyalty_discount_usd: this.cart.loyalty_discount_usd
@@ -7270,6 +7851,8 @@
         invoice.transaction_uuid = _SEC.MoneyService.generateId('txn');
         invoice.idempotency_key = idempotencyKey || invoice.transaction_uuid;
         invoice.exchange_rate_snapshot = exchangeRate;
+        invoice.tax_rate_percent = totals.tax_rate_percent || 0;
+        invoice.tax_usd = totals.tax_usd || 0;
         invoice.original_grand_total_usd = invoice.grand_total_usd;
         invoice.refunded_usd = 0;
         invoice.stock_restored = false;
@@ -7647,29 +8230,9 @@
         }
       }
 
-      // 2. Direct transactional gateway dispatch
-      try {
-        const formData = new FormData();
-        formData.append('access_key', '561f36dc-5f7f-4318-971c-c9d30089ffb5');
-        formData.append('from_name', `${shopName} POS Security`);
-        formData.append('subject', subject);
-        formData.append('email', cleanEmail);
-        formData.append('message', textMessage);
-
-        const resp = await fetch('https://api.web3forms.com/submit', {
-          method: 'POST',
-          body: formData
-        });
-        const data = await resp.json();
-        if (data && data.success) {
-          return { success: true, method: 'web3forms' };
-        }
-      } catch (err) {
-        console.warn('[Public email dispatcher notice]', err);
-      }
-
-      // 3. Fallback: Return success with code so testing and offline stores work reliably
-      return { success: true, method: 'local', fallbackCode: otpCode };
+      // Hardcoded third-party email keys and plaintext OTP fallbacks removed for security.
+      // Configure the Django backend (/api/v1/) for verified server-side password resets.
+      return { success: false, message: 'Password reset requires server-side email configuration. Contact your Super Admin.' };
     }
 
     async sendNewPasswordToEmail(email, newPassword) {
@@ -7712,7 +8275,7 @@
       // 2. Direct transactional gateway
       try {
         const formData = new FormData();
-        formData.append('access_key', '561f36dc-5f7f-4318-971c-c9d30089ffb5');
+        return { success: false, message: 'Plaintext password emails are disabled for security.' };
         formData.append('from_name', `${shopName} POS Security`);
         formData.append('subject', subject);
         formData.append('email', cleanEmail);
@@ -8347,7 +8910,10 @@
       store.on('theme:changed', () => this.render());
       store.on('sync:status', () => this.render());
       store.on('shift:updated', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     getModuleMeta(viewId) {
@@ -8571,7 +9137,10 @@
       store.on('invoice:voided', () => this.render());
       store.on('quotations:updated', () => this.render());
       store.on('permissions:updated', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     setActive(viewName) {
@@ -8626,6 +9195,7 @@
             { id: 'customers', labelKey: 'menu_customers', icon: '👥', permission: 'pos' },
             { id: 'shift', labelKey: 'menu_shift', icon: '💵', permission: 'pos' },
             { id: 'inventory', labelKey: 'menu_inventory', icon: '📦', permission: 'inventory', badge: lowStockCount > 0 ? lowStockCount : null },
+            { id: 'suppliers', labelKey: 'menu_suppliers', icon: '🚚', permission: 'inventory' },
             { id: 'invoices', labelKey: 'menu_invoices', icon: '🧾', permission: 'invoices' },
             { id: 'debtors', labelKey: 'menu_debtors', icon: '💰', permission: 'debtors', badge: debtorInvoicesCount > 0 ? debtorInvoicesCount : null }
           ]
@@ -9007,8 +9577,26 @@
 
                     <div style="border-top: 1px dashed var(--border-color); margin-top: 6px; padding-top: 6px; display: flex; justify-content: space-between; font-size: 11.5px;">
                       <span class="text-muted">Calculated Rates:</span>
-                      <span>Print: $${mediaPrice.toFixed(2)} + Frame: $${framePrice.toFixed(2)}</span>
+                      <span id="est-live-rates">Print: $${mediaPrice.toFixed(2)} + Frame: $${framePrice.toFixed(2)}</span>
                     </div>
+                  </div>
+
+                  <!-- Print Shop Finishing, Frame Color, Artwork Proof & Pickup Due -->
+                  <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 10px; font-size: 11.5px; margin-bottom: 8px;">
+                    <div style="font-weight: 800; font-size: 10.5px; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px;">
+                      ✨ ${isKhmer ? 'ការបញ្ចប់ការងារ & ថ្ងៃណាត់យក (Finishing & Due Date)' : 'Finishing Options & Pickup Due'}
+                    </div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+                      <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="est-finish-chk" value="Lamination"> ${isKhmer ? 'អ៊ុតរលោង/ម៉ាត់' : 'Lamination'}</label>
+                      <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="est-finish-chk" value="Eyelets/Grommets"> ${isKhmer ? 'ដាក់ក្រវឹល' : 'Eyelets'}</label>
+                      <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="est-finish-chk" value="Trim & Cut"> ${isKhmer ? 'កាត់ជើង' : 'Trim/Cut'}</label>
+                      <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" class="est-finish-chk" value="Board Mounting"> ${isKhmer ? 'បិទបន្ទះ' : 'Mounting'}</label>
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                      <input type="text" class="form-input" id="est-frame-color" placeholder="${isKhmer ? 'ពណ៌ស៊ុម (ឧ. ខ្មៅ / មាស)' : 'Frame Color (e.g. Black / Gold)'}" style="height: 32px; font-size: 11.5px;">
+                      <input type="date" class="form-input" id="est-pickup-due" title="Pickup Due Date" style="height: 32px; font-size: 11.5px;">
+                    </div>
+                    <input type="text" class="form-input" id="est-artwork-ref" placeholder="${isKhmer ? 'លីង ឬ ឈ្មោះឯកសារឌីហ្សាញ (Artwork Proof Ref)' : 'Artwork Proof File / Link (optional)'}" style="height: 32px; font-size: 11.5px; margin-top: 6px; width: 100%;">
                   </div>
                 </div>
 
@@ -9016,8 +9604,8 @@
                 <div style="border-top: 1px solid var(--border-color); padding-top: 10px;">
                   <div class="text-muted" style="font-size: 11px; font-weight: 700; text-transform: uppercase;">${i18n.t('est_calculated_price') || 'Total Estimated Price'}</div>
                   <div style="display: flex; align-items: baseline; gap: 8px; margin-top: 2px;">
-                    <span style="font-size: 24px; font-weight: 900; color: var(--primary-600);">$ ${totalPrice.toFixed(2)}</span>
-                    <span style="font-size: 12px; color: var(--text-light); font-weight: 700;">(≈ ${totalKHR})</span>
+                    <span id="est-live-total" style="font-size: 24px; font-weight: 900; color: var(--primary-600);">$ ${totalPrice.toFixed(2)}</span>
+                    <span id="est-live-khr" style="font-size: 12px; color: var(--text-light); font-weight: 700;">(≈ ${totalKHR})</span>
                   </div>
                 </div>
               </div>
@@ -9071,15 +9659,28 @@
       const qInput = this.modalEl.querySelector('#est-qty-input');
 
       const updateLive = () => {
-        this.width = parseFloat(wInput.value) || 0.1;
-        this.height = parseFloat(hInput.value) || 0.1;
-        this.quantity = parseInt(qInput.value, 10) || 1;
-        this.render();
+        this.width = Math.max(0.05, parseFloat(wInput && wInput.value) || 0.1);
+        this.height = Math.max(0.05, parseFloat(hInput && hInput.value) || 0.1);
+        this.quantity = Math.max(1, parseInt(qInput && qInput.value, 10) || 1);
+        const media = this.getMediaConfig();
+        const frame = this.getFrameConfig();
+        const area = Math.round(this.width * this.height * 1000) / 1000;
+        const perim = Math.round(2 * (this.width + this.height) * 1000) / 1000;
+        const mp = Math.round(area * media.rate * 100) / 100;
+        const fp = Math.round(perim * frame.rate_per_m * 100) / 100;
+        const tot = Math.round((mp + fp) * this.quantity * 100) / 100;
+        const rate = (store.settings && store.settings.exchange_rate_khr) || 4100;
+        const ratesEl = this.modalEl.querySelector('#est-live-rates');
+        const totEl = this.modalEl.querySelector('#est-live-total');
+        const khrEl = this.modalEl.querySelector('#est-live-khr');
+        if (ratesEl) ratesEl.textContent = `Print: $${mp.toFixed(2)} + Frame: $${fp.toFixed(2)}`;
+        if (totEl) totEl.textContent = `$ ${tot.toFixed(2)}`;
+        if (khrEl) khrEl.textContent = `(≈ ${i18n.formatKHR(tot, rate)})`;
       };
 
-      if (wInput) wInput.onchange = updateLive;
-      if (hInput) hInput.onchange = updateLive;
-      if (qInput) qInput.onchange = updateLive;
+      if (wInput) wInput.oninput = updateLive;
+      if (hInput) hInput.oninput = updateLive;
+      if (qInput) qInput.oninput = updateLive;
 
       const addBtn = this.modalEl.querySelector('#btn-add-estimator-to-cart');
       if (addBtn) {
@@ -9127,11 +9728,21 @@
             titleKh += ` (${this.width}ម × ${this.height}ម)`;
           }
 
+          const finishing = Array.from(this.modalEl.querySelectorAll('.est-finish-chk:checked')).map(cb => cb.value);
+          const frameColorEl = this.modalEl.querySelector('#est-frame-color');
+          const pickupDueEl = this.modalEl.querySelector('#est-pickup-due');
+          const artworkRefEl = this.modalEl.querySelector('#est-artwork-ref');
+          const frameColor = frameColorEl ? frameColorEl.value.trim() : '';
+          const pickupDue = pickupDueEl ? pickupDueEl.value.trim() : '';
+          const artworkRef = artworkRefEl ? artworkRefEl.value.trim() : '';
+
+          // P0 FIX: unitPrice ALREADY includes (area * media.rate + perimeter * frame.rate_per_m).
+          // Use pricing_type: 'FIXED' so PricingEngine NEVER multiplies by area_sqm a second time!
           const dummyProduct = {
             id: `prd_custom_est_${Date.now()}`,
             name_en: titleEn,
             name_kh: titleKh,
-            pricing_type: 'AREA_BASED',
+            pricing_type: 'FIXED',
             price_usd: unitPrice,
             image_url: null,
             icon: frame.id !== 'none' ? '🔲' : '📐',
@@ -9141,14 +9752,23 @@
           store.addToCart(dummyProduct, {
             name_en: titleEn,
             name_kh: titleKh,
+            pricing_type: 'FIXED',
+            is_custom_estimate: true,
             width_meters: this.width,
             height_meters: this.height,
             area_sqm: area,
             perimeter_meters: perimeter,
+            media_price_usd: mediaPrice,
+            frame_price_usd: framePrice,
             unit_price_usd: unitPrice,
             quantity: this.quantity,
             components: components,
-            note: customNote
+            finishing,
+            frame_color: frameColor,
+            pickup_due: pickupDue,
+            artwork_ref: artworkRef,
+            note: customNote,
+            notes: customNote
           });
 
           this.close();
@@ -9475,10 +10095,23 @@
               </div>
             </div>
 
+            <!-- Closed Shift Guard Banner for Cash Payments -->
+            ${(this.paymentMethod === 'CASH' && !store.getCurrentShift()) ? `
+              <div style="background: #fffbeb; border: 1.5px solid #f59e0b; border-radius: 8px; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                <div style="font-size: 12px; font-weight: 700; color: #92400e;">
+                  ⚠️ ${isKh ? 'កេះលុយមិនទាន់បើកវេនទេ! សូមបើកវេនមុនទទួលសាច់ប្រាក់។' : 'Cash Register Shift is closed. Open a shift before taking cash.'}
+                </div>
+                <button type="button" class="btn btn-xs btn-primary font-bold" id="btn-quick-open-shift-pay" style="white-space: nowrap;">
+                  💵 ${isKh ? 'បើកវេន ($50)' : 'Open Shift ($50)'}
+                </button>
+              </div>
+            ` : ''}
+
             <!-- Live Scannable Bakong / Shop KHQR Card when KHQR selected -->
             ${isKhqr ? `
               <div style="padding: 2px 0;">
-                ${QRGenerator.renderShopKHQRHtml({ amountUsd: depositUSD > 0 ? depositUSD : grandUSD, billNumber: 'POS', size: 140 })}
+                ${(depositUSD > 0 && depositUSD < grandUSD) ? `<div style="text-align:center;font-size:11px;font-weight:700;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:3px 8px;margin-bottom:4px;">⚠️ Partial KHQR Deposit: $${depositUSD.toFixed(2)} of $${grandUSD.toFixed(2)}</div>` : ''}
+                ${QRGenerator.renderShopKHQRHtml({ amountUsd: (depositUSD > 0 && depositUSD <= grandUSD) ? depositUSD : grandUSD, billNumber: 'POS', size: 140 })}
               </div>
             ` : ''}
 
@@ -9625,8 +10258,18 @@
       }
       if (methKhqr) {
         methKhqr.onclick = () => {
+          const totals = store.getCartTotals();
           this.paymentMethod = 'KHQR_TRANSFER';
+          this.amountReceived = totals.grand_total_usd;
+          this.amountReceivedKhr = 0;
           store.setCartPaymentMethod('KHQR_TRANSFER');
+          this.render();
+        };
+      }
+      const quickShiftBtn = this.modalEl.querySelector('#btn-quick-open-shift-pay');
+      if (quickShiftBtn) {
+        quickShiftBtn.onclick = () => {
+          store.openShift(50, 0, 'Quick shift opened at checkout');
           this.render();
         };
       }
@@ -9692,6 +10335,17 @@
           confirmBtn.style.opacity = '0.7';
           confirmBtn.innerHTML = '<span>⏳ Processing Payment...</span>';
 
+          // P0 FIX: Guard against Cash checkout while register shift is closed
+          if (this.paymentMethod === 'CASH' && !store.getCurrentShift()) {
+            this.isSubmitting = false;
+            confirmBtn.disabled = false;
+            confirmBtn.style.opacity = '1';
+            confirmBtn.innerHTML = '<span>✓ ' + i18n.t('pay_confirm_btn') + '</span>';
+            if (typeof app !== 'undefined' && app && app.showToast) {
+              app.showToast(i18n.getLanguage() === 'kh' ? '⚠️ សូមចុច "បើកវេន" មុនទទួលសាច់ប្រាក់!' : '⚠️ Please open a Cash Shift before completing a cash sale!', 'warning');
+            }
+            return;
+          }
           const totals = store.getCartTotals();
           const exchangeRate = store.settings.exchange_rate_khr || 4100;
           const receivedUSD = this.getTotalReceivedUsd(exchangeRate);
@@ -10427,8 +11081,8 @@
               <tr style="border-bottom: 1px solid #e2e8f0; text-align: left;">
                 <th style="padding: 4px 0;">Item</th>
                 <th style="text-align: center; padding: 4px 0;">Qty</th>
-                <th style="text-align: right; padding: 4px 0;">Price</th>
-                <th style="text-align: right; padding: 4px 0;">Total</th>
+                <th style="text-align: right; padding: 4px 6px;">Price</th>
+                <th style="text-align: right; padding: 4px 0 4px 6px;">Total</th>
               </tr>
             </thead>
             <tbody>
@@ -10473,20 +11127,30 @@
         </div>
       `;
 
+      const mode = this.currentViewMode || 'receipt';
+      const activePreviewHtml = mode === 'a4'
+        ? globalThis.POS_FEATURES.A4InvoiceRenderer.renderHtml(inv, settings, i18n, QRGenerator)
+        : (mode === 'ticket' ? this.generateJobTicketHtml(inv) : receiptMarkup);
+
       const printArea = document.getElementById('receipt-print-area');
       if (printArea) {
-        printArea.innerHTML = receiptMarkup;
+        printArea.innerHTML = activePreviewHtml;
       }
 
       this.modalEl.innerHTML = `
         <div class="modal-dialog">
-          <div class="modal-header">
-            <div class="modal-title">🧾 ${i18n.t('inv_reprint')}</div>
+          <div class="modal-header" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+            <div class="modal-title">🧾 ${isKhmer ? 'វិក្កយបត្រ & បង្កាន់ដៃ' : 'Sale Receipt & Invoice'} <span class="text-xs text-muted">#${SecurityUtil.escapeHtml(inv.id)}</span></div>
+            <div class="receipt-mode-tabs">
+              <button type="button" class="receipt-mode-tab ${mode === 'receipt' ? 'active' : ''}" data-rmode="receipt">🧾 80mm</button>
+              <button type="button" class="receipt-mode-tab ${mode === 'a4' ? 'active' : ''}" data-rmode="a4">📄 A4 Invoice</button>
+              <button type="button" class="receipt-mode-tab ${mode === 'ticket' ? 'active' : ''}" data-rmode="ticket">🛠️ Job Ticket</button>
+            </div>
             <button class="modal-close-btn" id="btn-close-receipt">✕</button>
           </div>
 
           <div class="modal-body" style="background-color: var(--bg-surface-alt); padding: 16px;">
-            ${receiptMarkup}
+            ${activePreviewHtml}
           </div>
 
           <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
@@ -10523,6 +11187,12 @@
     }
 
     bindEvents() {
+      this.modalEl.querySelectorAll('[data-rmode]').forEach(tab => {
+        tab.onclick = () => {
+          this.currentViewMode = tab.getAttribute('data-rmode') || 'receipt';
+          this.render();
+        };
+      });
       const closeBtn = this.modalEl.querySelector('#btn-close-receipt');
       const doneBtn = this.modalEl.querySelector('#btn-done-receipt');
       if (closeBtn) closeBtn.onclick = () => this.close();
@@ -10886,7 +11556,10 @@
       store.on('inventory:updated', () => this.render());
       store.on('payment:recorded', () => this.render());
       store.on('permissions:updated', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -11116,7 +11789,7 @@
                         <span class="font-semibold">${SecurityUtil.escapeHtml(inv.customer_name)}</span>
                         ${inv.customer_phone ? `<span class="text-xs text-muted">(${SecurityUtil.escapeHtml(inv.customer_phone)})</span>` : ''}
                       </td>
-                      <td>${inv.items.length} items</td>
+                      <td>${inv.items.length} ${Number(inv.items.length) === 1 ? 'item' : 'items'}</td>
                       <td class="font-bold">$${inv.grand_total_usd.toFixed(2)}</td>
                       <td>
                         <span class="badge badge-${inv.payment_status === 'PAID' ? 'success' : inv.payment_status === 'PARTIAL' ? 'warning' : 'danger'}">
@@ -11510,7 +12183,10 @@
       store.on('held-carts:updated', () => { this.updateHeldButton(); });
       store.on('products:updated', () => this.renderCatalog());
       store.on('inventory:updated', () => this.renderCatalog());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -11893,7 +12569,7 @@
       const isKhmer = i18n.getLanguage() === 'kh';
 
       if (badgeCount) badgeCount.textContent = items.length;
-      if (mobileCount) mobileCount.textContent = `${items.length} items`;
+      if (mobileCount) mobileCount.textContent = `${items.length} ${Number(items.length) === 1 ? 'item' : 'items'}`;
       if (mobileTotal) mobileTotal.textContent = `$${totals.grand_total_usd.toFixed(2)}`;
 
       if (items.length === 0) {
@@ -11919,7 +12595,14 @@
 
         footer.innerHTML = `
           <div class="cart-summary-box">
-            <div class="summary-line total-line">
+            <div class="summary-line" style="font-size: 12px; padding: 2px 0; display: flex; justify-content: space-between; align-items: center;">
+            <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; color: var(--text-muted);">
+              <input type="checkbox" id="chk-cart-vat" ${store.cart.apply_vat ? 'checked' : ''}>
+              <span>${isKhmer ? 'អាករ VAT 10%' : 'Include VAT (10%)'}</span>
+            </label>
+            <span class="font-bold" style="color: ${totals.tax_usd > 0 ? '#0369a1' : 'var(--text-muted)'}; font-variant-numeric: tabular-nums;">+$(${Number(totals.tax_usd || 0).toFixed(2)})</span>
+          </div>
+          <div class="summary-line total-line">
               <div class="total-label-block">
                 <div class="grand-label">${i18n.t('pos_grand_total')}</div>
                 <div class="grand-khr-pill">៛ 0</div>
@@ -12035,6 +12718,13 @@
             </div>
           ` : ''}
 
+          <div class="summary-line" style="font-size: 12px; padding: 2px 0; display: flex; justify-content: space-between; align-items: center;">
+            <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; color: var(--text-muted);">
+              <input type="checkbox" id="chk-cart-vat" ${store.cart.apply_vat ? 'checked' : ''}>
+              <span>${isKhmer ? 'អាករ VAT 10%' : 'Include VAT (10%)'}</span>
+            </label>
+            <span class="font-bold" style="color: ${totals.tax_usd > 0 ? '#0369a1' : 'var(--text-muted)'}; font-variant-numeric: tabular-nums;">+$${Number(totals.tax_usd || 0).toFixed(2)}</span>
+          </div>
           <div class="summary-line total-line">
             <div class="total-label-block">
               <div class="grand-label">${i18n.t('pos_grand_total')}</div>
@@ -12323,24 +13013,31 @@
 
       const discUsdBtn = this.container.querySelector('#btn-disc-usd');
       const discPctBtn = this.container.querySelector('#btn-disc-pct');
+      const discInput = this.container.querySelector('#cart-discount-input');
       if (discUsdBtn) {
         discUsdBtn.onclick = () => {
-          const curVal = store.cart.manual_discount_usd || store.cart.discount_usd || 0;
-          store.setCartDiscount(curVal, 'USD');
+          const typed = discInput ? (parseFloat(discInput.value) || 0) : (store.cart.manual_discount_usd || 0);
+          store.setCartDiscount(typed, 'USD');
+          this.renderCart();
         };
       }
       if (discPctBtn) {
         discPctBtn.onclick = () => {
-          const curPct = store.cart.discount_percent || 0;
-          store.setCartDiscount(curPct, 'PERCENT');
+          const typed = discInput ? (parseFloat(discInput.value) || 0) : (store.cart.discount_percent || 0);
+          store.setCartDiscount(Math.min(100, typed), 'PERCENT');
+          this.renderCart();
         };
       }
-
-      const discInput = this.container.querySelector('#cart-discount-input');
       if (discInput) {
         discInput.onchange = (e) => {
           const val = parseFloat(e.target.value) || 0;
           store.setCartDiscount(val, store.cart.discount_type || 'USD');
+        };
+      }
+      const vatChk = this.container.querySelector('#chk-cart-vat');
+      if (vatChk) {
+        vatChk.onchange = (e) => {
+          store.setCartVat(e.target.checked, store.settings.vat_rate_percent || 10);
         };
       }
 
@@ -12474,7 +13171,7 @@
                 <div>
                   <div style="font-weight: 800; color: var(--text-main);">${SecurityUtil.escapeHtml(h.label)}</div>
                   <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
-                    ${(h.cart.items || []).length} items • <strong>$${(h.totals ? h.totals.grand_total_usd : 0).toFixed(2)}</strong> • ${new Date(h.held_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    ${(h.cart.items || []).length} ${Number((h.cart.items || []).length) === 1 ? 'item' : 'items'} • <strong>$${(h.totals ? h.totals.grand_total_usd : 0).toFixed(2)}</strong> • ${new Date(h.held_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </div>
                 </div>
                 <div style="display: flex; gap: 6px;">
@@ -12654,7 +13351,10 @@
       store.on('inventory:updated', () => this.render());
       store.on('permissions:updated', () => this.render());
       store.on('user:changed', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     getCategoryLabel(catId) {
@@ -13556,7 +14256,10 @@
       store.on('invoices:updated', () => this.render());
       store.on('invoice:updated', () => this.render());
       store.on('invoice:voided', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -13655,7 +14358,7 @@
                     ${inv.customer_phone ? `<div class="text-xs text-muted">${SecurityUtil.escapeHtml(inv.customer_phone)}</div>` : ''}
                   </td>
                   <td><span class="badge badge-neutral">${SecurityUtil.escapeHtml(inv.cashier_name)}</span></td>
-                  <td>${inv.items.length} items</td>
+                  <td>${inv.items.length} ${Number(inv.items.length) === 1 ? 'item' : 'items'}</td>
                   <td>
                     <div class="font-bold">$${inv.grand_total_usd.toFixed(2)}</div>
                     <div class="text-xs text-muted">≈ ${i18n.formatKHR(inv.grand_total_usd, inv.exchange_rate || exchangeRate)}</div>
@@ -13681,8 +14384,9 @@
                   <td style="text-align: right;">
                     <div style="display: inline-flex; gap: 4px;">
                       <button class="btn btn-sm btn-secondary font-bold" data-inspect-invid="${inv.id}" title="View Details">View</button>
-                      <button class="btn btn-sm btn-secondary font-bold" data-reprint-invid="${inv.id}" title="Print Receipt">🖨️</button>
-                      <button class="btn btn-sm btn-outline font-bold" data-ticket-invid="${inv.id}" title="Print Workshop Job Ticket (សំបុត្រជាង)" style="color: #b45309; border-color: #f59e0b;">🛠️</button>
+                      <button class="btn btn-sm btn-secondary font-bold" data-reprint-invid="${inv.id}" title="80mm / A4 Print">🖨️</button>
+                      ${(inv.status !== 'CANCELLED' && Number(inv.paid_amount_usd || 0) > Number(inv.refunded_usd || 0)) ? `<button class="btn btn-sm btn-outline font-bold" data-refund-invid="${inv.id}" title="Partial / Full Refund" style="color: #b91c1c; border-color: #fca5a5;">💸</button>` : ''}
+                      <button class="btn btn-sm btn-outline font-bold" data-ticket-invid="${inv.id}" title="Workshop Job Ticket" style="color: #b45309; border-color: #f59e0b;">🛠️</button>
                     </div>
                   </td>
                 </tr>
@@ -13722,6 +14426,43 @@
           const invId = btn.getAttribute('data-inspect-invid');
           const invoice = store.invoices.find(i => i.id === invId);
           if (invoice) this.showInvoiceDetailModal(invoice);
+        };
+      });
+
+      this.container.querySelectorAll('[data-refund-invid]').forEach(btn => {
+        btn.onclick = async () => {
+          const invId = btn.getAttribute('data-refund-invid');
+          const inv = store.invoices.find(i => i.id === invId);
+          if (!inv) return;
+          const paid = Number(inv.paid_amount_usd || 0);
+          const already = Number(inv.refunded_usd || 0);
+          const maxRef = Math.max(0, Math.round((paid - already) * 100) / 100);
+          const isKh = i18n.getLanguage() === 'kh';
+          const form = await UIModal.form({
+            title: isKh ? `💸 សងប្រាក់វិញ #${inv.id}` : `💸 Refund Invoice #${inv.id}`,
+            subtitle: isKh ? `បានបង់: $${paid.toFixed(2)} · អាចសងអតិបរមា: $${maxRef.toFixed(2)}` : `Paid: $${paid.toFixed(2)} · Max Refundable: $${maxRef.toFixed(2)}`,
+            confirmText: isKh ? 'បញ្ជាក់សងប្រាក់វិញ' : 'Process Refund',
+            fields: [
+              { id: 'amount', label: isKh ? 'ចំនួនប្រាក់សងវិញ (USD)' : 'Refund Amount (USD)', type: 'number', value: maxRef.toFixed(2), required: true },
+              { id: 'reason', label: isKh ? 'មូលហេតុសងប្រាក់វិញ (ចាំបាច់)' : 'Refund Reason (Required)', type: 'text', placeholder: 'e.g. Print alignment flaw / customer return', required: true }
+            ]
+          });
+          if (!form) return;
+          let approval = null;
+          if (!AuthService.hasPermission('REFUND_INVOICE')) {
+            const step = await AuthService.promptAdminPin(`Refund Invoice #${inv.id} ($${form.amount})`);
+            if (!step || !step.success) return;
+            approval = step.user;
+          }
+          const res = store.refundInvoice(inv.id, parseFloat(form.amount), form.reason, { approval });
+          if (res && res.success) {
+            if (typeof app !== 'undefined' && app && app.showToast) {
+              app.showToast(isKh ? `✅ បានសងប្រាក់វិញ $${res.refund.amount_usd.toFixed(2)} រួចរាល់!` : `✅ Refunded $${res.refund.amount_usd.toFixed(2)} successfully!`, 'success');
+            }
+            this.render();
+          } else if (typeof app !== 'undefined' && app && app.showToast) {
+            app.showToast(`⚠️ ${(res && res.message) || 'Refund failed'}`, 'danger');
+          }
         };
       });
 
@@ -14205,7 +14946,10 @@
       store.on('payment:recorded', () => this.render());
       store.on('permissions:updated', () => this.render());
       store.on('user:changed', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -14461,7 +15205,10 @@
       store.on('products:updated', () => this.render());
       store.on('permissions:updated', () => this.render());
       store.on('user:changed', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -14629,6 +15376,7 @@
                   <td style="text-align: right;">
                     ${AuthService.hasPermission('MANAGE_PRODUCTS') ? `
                       <div style="display: inline-flex; gap: 4px;">
+                        <button class="btn btn-sm btn-outline" data-label-pid="${p.id}" title="Print Barcode & Price Label">🏷️</button>
                         <button class="btn btn-sm btn-secondary" data-edit-pid="${p.id}">✏️ Edit</button>
                         <button class="btn btn-sm btn-ghost text-danger" data-archive-pid="${p.id}" title="Deactivate">🗑️</button>
                       </div>
@@ -14671,6 +15419,40 @@
     }
 
     bindRowActions() {
+      this.container.querySelectorAll('[data-label-pid]').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.getAttribute('data-label-pid');
+          const prod = store.products.find(p => p.id === id);
+          if (!prod) return;
+          const sheetHtml = globalThis.POS_FEATURES.PrintShopBarcode.generateLabelSheetHtml([prod, prod, prod, prod], store.settings, (u, r) => i18n.formatKHR(u, r));
+          const printArea = document.getElementById('receipt-print-area');
+          if (printArea) printArea.innerHTML = sheetHtml;
+          const prev = document.getElementById('barcode-label-modal');
+          if (prev) prev.remove();
+          const modal = document.createElement('div');
+          modal.id = 'barcode-label-modal';
+          modal.className = 'modal-overlay active';
+          modal.innerHTML = `
+            <div class="modal-dialog" style="max-width: 520px; width: 92vw;">
+              <div class="modal-header">
+                <div class="modal-title">🏷️ Barcode &amp; Price Labels — ${SecurityUtil.escapeHtml(prod.name_en || prod.name_kh)}</div>
+                <button class="modal-close-btn" id="btn-close-lbl-modal">✕</button>
+              </div>
+              <div class="modal-body" style="padding: 16px; background: var(--bg-surface-alt); max-height: 68vh; overflow-y: auto;">
+                ${sheetHtml}
+              </div>
+              <div class="modal-footer" style="display:flex;justify-content:flex-end;gap:8px;">
+                <button class="btn btn-secondary" id="btn-cancel-lbl-modal">Close</button>
+                <button class="btn btn-primary font-bold" id="btn-print-lbl-now">🖨️ Print Labels</button>
+              </div>
+            </div>`;
+          document.body.appendChild(modal);
+          modal.querySelector('#btn-close-lbl-modal').onclick = () => modal.remove();
+          modal.querySelector('#btn-cancel-lbl-modal').onclick = () => modal.remove();
+          modal.querySelector('#btn-print-lbl-now').onclick = () => window.print();
+        };
+      });
+
       this.container.querySelectorAll('[data-edit-pid]').forEach(btn => {
         btn.onclick = () => {
           const id = btn.getAttribute('data-edit-pid');
@@ -15284,7 +16066,10 @@
       store.on('categories:updated', () => this.render());
       store.on('permissions:updated', () => this.render());
       store.on('user:changed', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -15474,7 +16259,10 @@
       store.on('payment:recorded', () => this.render());
       store.on('permissions:updated', () => this.render());
       store.on('user:changed', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -15802,6 +16590,56 @@
             </div>
           </div>
 
+          ${(() => {
+            const analytics = globalThis.POS_FEATURES.StaffAnalyticsService.compute(filteredInvoices, store.products, store.materials);
+            return `
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px;">
+                <div class="card">
+                  <div class="card-header">
+                    <div class="card-title">👤 Staff Sales Performance / លក់តាមបុគ្គលិក</div>
+                  </div>
+                  <div class="table-container" style="border: none; border-radius: 0;">
+                    <table class="app-table">
+                      <thead><tr><th>Cashier</th><th>Orders</th><th>Discounts</th><th>Net Sales</th><th>Avg Ticket</th></tr></thead>
+                      <tbody>
+                        ${analytics.staffRows.length === 0 ? '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">No staff sales in this period.</td></tr>' : analytics.staffRows.map(s => `
+                          <tr>
+                            <td class="font-bold">${SecurityUtil.escapeHtml(s.name)}</td>
+                            <td><span class="badge badge-neutral">${s.orders}</span></td>
+                            <td class="text-danger">-$${s.discountUsd.toFixed(2)}</td>
+                            <td class="font-bold text-primary">$${s.netSalesUsd.toFixed(2)}</td>
+                            <td class="text-muted">$${s.avgTicketUsd.toFixed(2)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-header">
+                    <div class="card-title">📈 Product Profit Margins / ប្រាក់ចំណេញតាមទំនិញ</div>
+                  </div>
+                  <div class="table-container" style="border: none; border-radius: 0;">
+                    <table class="app-table">
+                      <thead><tr><th>Product</th><th>Qty</th><th>Revenue</th><th>Est. Profit</th><th>Margin</th></tr></thead>
+                      <tbody>
+                        ${analytics.productRows.length === 0 ? '<tr><td colspan="5" class="text-center text-muted" style="padding:18px;">No product sales in this period.</td></tr>' : analytics.productRows.map(p => `
+                          <tr>
+                            <td class="font-bold">${SecurityUtil.escapeHtml(p.nameKh || p.name)}</td>
+                            <td><span class="badge badge-neutral">${p.qtySold}</span></td>
+                            <td class="font-bold">$${p.revenueUsd.toFixed(2)}</td>
+                            <td class="font-bold text-success">$${p.profitUsd.toFixed(2)}</td>
+                            <td><span class="badge badge-${p.marginPct >= 40 ? 'success' : p.marginPct >= 20 ? 'warning' : 'danger'}">${p.marginPct.toFixed(0)}%</span></td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            `;
+          })()}
+
                     <div class="card">
             <div class="card-header">
               <div class="card-title">🏆 ${i18n.t('rep_top_products')}</div>
@@ -15952,7 +16790,10 @@
 
     init() {
       store.on('adjustments:updated', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -16135,12 +16976,15 @@
     }
 
     init() {
-      store.on('settings:updated', () => this.render());
+      store.on('settings:updated', () => { if (typeof app !== 'undefined' && app && app.currentViewId !== 'settings') return; this.render(); });
       store.on('coupons:updated', () => this.render());
       store.on('users:updated', () => this.render());
       store.on('permissions:updated', () => this.render());
       store.on('user:changed', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     render() {
@@ -18362,7 +19206,10 @@
       store.on('sale:completed', () => this.render());
       store.on('invoice:updated', () => this.render());
       store.on('invoice:voided', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     getStages() {
@@ -18494,7 +19341,7 @@
                               ${stages.map(s => `<option value="${s.id}" ${curId === s.id ? 'selected' : ''}>${s.label_en}</option>`).join('')}
                             </select>
                             <button class="btn btn-xs btn-outline font-bold" data-print-job-ticket="${inv.id}" title="Print Job Ticket">🖨️ Ticket</button>
-                            ${curId === 'READY' ? `<button class="btn btn-xs btn-secondary font-bold" data-notify-ready="${inv.id}" style="color: #059669; border-color: #6ee7b7;">📲 Notify</button>` : ''}
+                            ${(curId === 'READY' || curId === 'PRINTING' || curId === 'FRAMING') ? `<button class="btn btn-xs btn-secondary font-bold" data-notify-ready="${inv.id}" style="color: #047857; border-color: #6ee7b7;">📣 ${isKh ? 'ជូនដំណឹងរួចរាល់' : 'Ready Alert'}</button>` : ''}
                           </div>
                         </td>
                       </tr>
@@ -18576,7 +19423,10 @@
 
     init() {
       store.on('quotations:updated', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     printQuotation(quote) {
@@ -18701,7 +19551,7 @@
                         <div class="font-bold">${SecurityUtil.escapeHtml(q.customer_name)}</div>
                         <div class="text-xs text-muted">${SecurityUtil.escapeHtml(q.customer_phone || '-')}</div>
                       </td>
-                      <td>${(q.items || []).length} items</td>
+                      <td>${(q.items || []).length} ${Number((q.items || []).length) === 1 ? 'item' : 'items'}</td>
                       <td class="font-bold text-primary">$${Number(q.grand_total_usd || 0).toFixed(2)}</td>
                       <td style="font-size: 12px;">${new Date(q.valid_until).toLocaleDateString()}</td>
                       <td>
@@ -18775,7 +19625,10 @@
 
     init() {
       store.on('expenses:updated', () => this.render());
-      window.addEventListener('printpro:language-changed', () => this.render());
+      window.addEventListener('printpro:language-changed', () => {
+        if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
+        this.render();
+      });
     }
 
     getCategories() {
@@ -19009,6 +19862,219 @@
   // 14. APPLICATION COORDINATOR & ROUTER
   // ------------------------------------------------------------------------
 
+
+  /* POS_PRINTSHOP_V3_UPGRADED */
+  class SuppliersView {
+    constructor(containerId) {
+      this.container = document.getElementById(containerId);
+      this.activeTab = 'pos'; // 'pos' | 'suppliers'
+      this.init();
+    }
+
+    init() {
+      window.addEventListener('printpro:language-changed', () => {
+        if (typeof app !== 'undefined' && app && app.currentViewId !== 'suppliers') return;
+        this.render();
+      });
+    }
+
+    render() {
+      if (!this.container) return;
+      const isKh = i18n.getLanguage() === 'kh';
+      const Svc = globalThis.POS_FEATURES.SuppliersService;
+      const suppliers = Svc.loadSuppliers();
+      const orders = Svc.loadPurchaseOrders();
+      const openPos = orders.filter(o => o.status !== 'RECEIVED').length;
+      const unpaidTotal = orders.filter(o => o.payment_status !== 'PAID').reduce((a, o) => a + Number(o.total_cost_usd || 0), 0);
+      const receivedTotal = orders.filter(o => o.status === 'RECEIVED').reduce((a, o) => a + Number(o.total_cost_usd || 0), 0);
+
+      this.container.innerHTML = `
+        <div style="padding: 20px 24px; display: flex; flex-direction: column; gap: 18px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+            <div>
+              <h1 style="font-size: 21px; font-weight: 800; color: var(--text-main);">🚚 ${isKh ? 'អ្នកផ្គត់ផ្គង់ & ការទិញសម្ភារៈចូលស្តុក (Suppliers & PO)' : 'Suppliers & Purchase Orders'}</h1>
+              <p class="text-muted" style="font-size: 13px;">${isKh ? 'គ្រប់គ្រងអ្នកផ្គត់ផ្គង់ វិក្កយបត្រទិញចូល និងទទួលស្តុកចូលឃ្លាំងស្វ័យប្រវត្តិ' : 'Manage roll/frame suppliers, supplier bills, and 1-click stock receiving'}</p>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button class="btn btn-outline font-bold" id="btn-new-supplier">➕ ${isKh ? 'បន្ថែមអ្នកផ្គត់ផ្គង់' : 'New Supplier'}</button>
+              <button class="btn btn-primary font-bold" id="btn-new-po">📦 ${isKh ? 'បង្កើតការបញ្ជាទិញ (PO)' : 'New Purchase Order'}</button>
+            </div>
+          </div>
+
+          <div class="pro-kpi-4grid">
+            <div class="kpi-card"><div class="kpi-label">${isKh ? 'អ្នកផ្គត់ផ្គង់សរុប' : 'Total Suppliers'}</div><div class="kpi-value text-primary">${suppliers.length}</div></div>
+            <div class="kpi-card"><div class="kpi-label">${isKh ? 'PO កំពុងរង់ចាំទទួល' : 'Pending POs'}</div><div class="kpi-value text-warning">${openPos}</div></div>
+            <div class="kpi-card"><div class="kpi-label">${isKh ? 'ជំពាក់អ្នកផ្គត់ផ្គង់' : 'Unpaid Supplier Bills'}</div><div class="kpi-value text-danger">$${unpaidTotal.toFixed(2)}</div></div>
+            <div class="kpi-card"><div class="kpi-label">${isKh ? 'តម្លៃស្តុកបានទទួល' : 'Received Stock Value'}</div><div class="kpi-value text-success">$${receivedTotal.toFixed(2)}</div></div>
+          </div>
+
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-sm ${this.activeTab === 'pos' ? 'btn-primary' : 'btn-secondary'}" data-sup-tab="pos">📦 Purchase Orders (${orders.length})</button>
+            <button class="btn btn-sm ${this.activeTab === 'suppliers' ? 'btn-primary' : 'btn-secondary'}" data-sup-tab="suppliers">🚚 Suppliers Directory (${suppliers.length})</button>
+          </div>
+
+          ${this.activeTab === 'pos' ? `
+            <div class="card">
+              <div class="table-container" style="border: none;">
+                <table class="app-table">
+                  <thead>
+                    <tr>
+                      <th>PO # / Date</th>
+                      <th>Supplier</th>
+                      <th>Material &amp; Qty</th>
+                      <th>Unit Cost</th>
+                      <th>Total USD</th>
+                      <th>Payment</th>
+                      <th>Stock Status</th>
+                      <th style="text-align:right;">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${orders.length === 0 ? `<tr><td colspan="8" class="text-center text-muted" style="padding:28px;">No purchase orders yet. Click "New Purchase Order" to record incoming rolls or frames.</td></tr>` : orders.map(po => `
+                      <tr>
+                        <td><div class="font-bold text-primary">${SecurityUtil.escapeHtml(po.id)}</div><div class="text-xs text-muted">${new Date(po.created_at).toLocaleDateString()}</div></td>
+                        <td class="font-bold">${SecurityUtil.escapeHtml(po.supplier_name)}</td>
+                        <td><div class="font-semibold">${SecurityUtil.escapeHtml(po.material_name)}</div><div class="text-xs text-muted">+${po.quantity} ${SecurityUtil.escapeHtml(po.unit)}</div></td>
+                        <td>$${Number(po.unit_cost_usd || 0).toFixed(2)}</td>
+                        <td class="font-bold">$${Number(po.total_cost_usd || 0).toFixed(2)}</td>
+                        <td><span class="badge badge-${po.payment_status === 'PAID' ? 'success' : 'warning'}">${po.payment_status}</span></td>
+                        <td><span class="badge badge-${po.status === 'RECEIVED' ? 'success' : 'info'}">${po.status}</span></td>
+                        <td style="text-align:right;">
+                          <div style="display:inline-flex;gap:4px;">
+                            ${po.status !== 'RECEIVED' ? `<button class="btn btn-xs btn-primary font-bold" data-receive-po="${po.id}">📥 Receive Stock</button>` : ''}
+                            ${po.payment_status !== 'PAID' ? `<button class="btn btn-xs btn-outline font-bold" data-pay-po="${po.id}">💳 Mark Paid</button>` : ''}
+                          </div>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ` : `
+            <div class="card">
+              <div class="table-container" style="border: none;">
+                <table class="app-table">
+                  <thead>
+                    <tr>
+                      <th>Supplier Name</th>
+                      <th>Contact Person</th>
+                      <th>Phone</th>
+                      <th>Specialty</th>
+                      <th>Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${suppliers.map(s => `
+                      <tr>
+                        <td class="font-bold text-primary">${SecurityUtil.escapeHtml(s.name)}</td>
+                        <td>${SecurityUtil.escapeHtml(s.contact || '-')}</td>
+                        <td>📞 ${SecurityUtil.escapeHtml(s.phone || '-')}</td>
+                        <td><span class="badge badge-neutral">${SecurityUtil.escapeHtml(s.specialty || 'Print Supply')}</span></td>
+                        <td class="text-muted">${SecurityUtil.escapeHtml(s.notes || '-')}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `}
+        </div>
+      `;
+
+      this.bindEvents();
+    }
+
+    bindEvents() {
+      const Svc = globalThis.POS_FEATURES.SuppliersService;
+      this.container.querySelectorAll('[data-sup-tab]').forEach(btn => {
+        btn.onclick = () => { this.activeTab = btn.getAttribute('data-sup-tab'); this.render(); };
+      });
+
+      const btnNewSup = this.container.querySelector('#btn-new-supplier');
+      if (btnNewSup) {
+        btnNewSup.onclick = async () => {
+          const f = await UIModal.form({
+            title: '🚚 Add Supplier / បន្ថែមអ្នកផ្គត់ផ្គង់',
+            confirmText: 'Save Supplier',
+            fields: [
+              { id: 'name', label: 'Supplier Company Name', type: 'text', required: true },
+              { id: 'contact', label: 'Contact Person', type: 'text' },
+              { id: 'phone', label: 'Phone / Telegram', type: 'text' },
+              { id: 'specialty', label: 'Materials Supplied (e.g. Vinyl Rolls, Frames)', type: 'text' },
+              { id: 'notes', label: 'Payment Terms / Notes', type: 'text' }
+            ]
+          });
+          if (!f) return;
+          const res = Svc.upsertSupplier(f);
+          if (res.ok) {
+            if (typeof app !== 'undefined' && app.showToast) app.showToast('✅ Supplier saved!', 'success');
+            this.activeTab = 'suppliers';
+            this.render();
+          }
+        };
+      }
+
+      const btnNewPo = this.container.querySelector('#btn-new-po');
+      if (btnNewPo) {
+        btnNewPo.onclick = async () => {
+          const suppliers = Svc.loadSuppliers();
+          const materials = store.materials || [];
+          const f = await UIModal.form({
+            title: '📦 New Purchase Order / បង្កើត PO ទិញចូល',
+            confirmText: 'Create PO',
+            fields: [
+              { id: 'supplier_id', label: 'Supplier', type: 'select', options: suppliers.map(s => ({ value: s.id, label: s.name })) },
+              { id: 'material_id', label: 'Material / Stock Item', type: 'select', options: materials.map(m => ({ value: m.id, label: `${m.name_en} (${m.unit})` })) },
+              { id: 'quantity', label: 'Quantity to Order', type: 'number', value: '50', required: true },
+              { id: 'unit_cost_usd', label: 'Unit Cost (USD)', type: 'number', value: '1.50', required: true },
+              { id: 'payment_status', label: 'Payment Status', type: 'select', options: [{ value: 'UNPAID', label: 'Unpaid (Payable)' }, { value: 'PAID', label: 'Paid' }] },
+              { id: 'invoice_ref', label: 'Supplier Invoice # (optional)', type: 'text' }
+            ]
+          });
+          if (!f) return;
+          const sup = suppliers.find(s => s.id === f.supplier_id);
+          const mat = materials.find(m => m.id === f.material_id);
+          const res = Svc.createPurchaseOrder({
+            ...f,
+            supplier_name: sup ? sup.name : 'Supplier',
+            material_name: mat ? mat.name_en : 'Material',
+            unit: mat ? mat.unit : 'unit'
+          }, store.currentUser);
+          if (res.ok) {
+            if (typeof app !== 'undefined' && app.showToast) app.showToast(`✅ Created ${res.po.id}`, 'success');
+            this.activeTab = 'pos';
+            this.render();
+          } else if (typeof app !== 'undefined' && app.showToast) {
+            app.showToast(`⚠️ ${res.error}`, 'danger');
+          }
+        };
+      }
+
+      this.container.querySelectorAll('[data-receive-po]').forEach(btn => {
+        btn.onclick = () => {
+          const res = Svc.receivePurchaseOrder(btn.getAttribute('data-receive-po'), store, repo);
+          if (res.ok) {
+            if (typeof app !== 'undefined' && app.showToast) app.showToast(`📥 Stock received & added to ${res.material.name_en}!`, 'success');
+            this.render();
+          } else if (typeof app !== 'undefined' && app.showToast) {
+            app.showToast(`⚠️ ${res.error}`, 'danger');
+          }
+        };
+      });
+
+      this.container.querySelectorAll('[data-pay-po]').forEach(btn => {
+        btn.onclick = () => {
+          const res = Svc.markPurchaseOrderPaid(btn.getAttribute('data-pay-po'), store);
+          if (res.ok) {
+            if (typeof app !== 'undefined' && app.showToast) app.showToast('💳 Marked PO as PAID & logged in Expenses!', 'success');
+            this.render();
+          }
+        };
+      });
+    }
+  }
+
   class Application {
     constructor() {
       this.currentViewId = 'pos';
@@ -19084,6 +20150,7 @@
         expenses: new ExpensesView(vpId),
         customers: new CustomersView(vpId),
         inventory: new InventoryView(vpId),
+        suppliers: new SuppliersView(vpId),
         invoices: new InvoicesView(vpId),
         debtors: new DebtorsView(vpId),
         products: new ProductsView(vpId),
@@ -20655,8 +21722,9 @@
         if (loginUserField && _lastResetUser) {
           loginUserField.value = _lastResetUser.username || _lastResetUser.name || '';
         }
-        if (loginPassField && _lastResetPassword) {
-          loginPassField.value = _lastResetPassword;
+        _lastResetPassword = '';
+        if (loginPassField) {
+          loginPassField.value = '';
           loginPassField.focus();
         }
 

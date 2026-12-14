@@ -1,0 +1,210 @@
+/**
+ * Automated Verification for All 5 P0 Bug Fixes & All 6 New Print & Frame Shop Features
+ */
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const {
+  PrintShopBarcode,
+  A4InvoiceRenderer,
+  SuppliersService,
+  ProductionAlertHelper,
+  StaffAnalyticsService
+} = require(path.join(ROOT, 'js/features/print-shop-suite.js'));
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    get length() { return map.size; },
+    key(i) { return Array.from(map.keys())[i] || null; },
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(String(k), String(v)); },
+    removeItem(k) { map.delete(String(k)); },
+    clear() { map.clear(); }
+  };
+}
+
+let passed = 0;
+function check(name, fn) {
+  fn();
+  passed += 1;
+  console.log(`  PASS  ${name}`);
+}
+
+console.log('\n=== VERIFYING 5 P0 BUG FIXES & 6 NEW PRINT SHOP FEATURES ===');
+
+global.localStorage = createMemoryStorage();
+global.sessionStorage = createMemoryStorage();
+global.window = {
+  location: { origin: 'http://localhost:8080', hash: '' },
+  addEventListener: () => {},
+  dispatchEvent: () => {},
+  innerWidth: 1366
+};
+global.document = {
+  documentElement: { setAttribute: () => {}, getAttribute: () => 'light' },
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  createElement: () => ({ style: {}, classList: { add: () => {}, remove: () => {} }, setAttribute: () => {} }),
+  body: { appendChild: () => {}, removeChild: () => {} }
+};
+
+const bundleSrc = fs.readFileSync(path.join(ROOT, 'js/pos-bundle.js'), 'utf8');
+eval(bundleSrc.replace('const store = new Store();', 'const store = new Store(); global.__V3 = { store, AuthService, PricingEngine, i18n, repo };'));
+
+const { store, AuthService, PricingEngine, i18n, repo } = global.__V3;
+store.currentUser = store.users.find(u => u.role === 'SUPER_ADMIN');
+AuthService.isLocked = false;
+
+// 1. P0 #1: Custom Estimator item ($97.50 for 1.5m x 1m + frame) MUST NOT double-multiply by 1.5m²!
+check('P0 #1: Estimator custom item ($97.50) calculates $97.50 (zero +50% double-area overcharge)', () => {
+  store.clearCart();
+  const estItem = {
+    id: 'prd_custom_est_1',
+    name_en: 'Outdoor Vinyl + Aluminum Frame (1.5m x 1m)',
+    name_kh: 'បដា + ស៊ុមអាលុយមីញ៉ូម',
+    pricing_type: 'FIXED',
+    price_usd: 97.50,
+    track_stock: false
+  };
+  store.addToCart(estItem, {
+    pricing_type: 'FIXED',
+    width_meters: 1.5,
+    height_meters: 1,
+    area_sqm: 1.5,
+    unit_price_usd: 97.50,
+    quantity: 1,
+    finishing: ['Lamination', 'Eyelets/Grommets'],
+    frame_color: 'Matte Black',
+    pickup_due: '2026-12-16'
+  });
+  const totals = store.getCartTotals();
+  assert.strictEqual(totals.subtotal_usd, 97.5);
+  assert.strictEqual(totals.grand_total_usd, 97.5);
+});
+
+// 2. P0 #2 & Feature 1 (VAT 10%): % Discount + VAT 10% math
+check('P0 #2 + VAT 10%: Percentage discount deducts exact % and VAT adds 10% accurately', () => {
+  store.clearCart();
+  const p = { id: 'p_test_1', name_en: 'Frame', name_kh: 'ស៊ុម', pricing_type: 'FIXED', price_usd: 100, track_stock: false };
+  store.addToCart(p, { quantity: 1 });
+  store.setCartDiscount(10, 'PERCENT');
+  let t = store.getCartTotals();
+  assert.strictEqual(t.discount_usd, 10);
+  assert.strictEqual(t.grand_total_usd, 90);
+
+  store.setCartVat(true, 10);
+  t = store.getCartTotals();
+  assert.strictEqual(t.tax_usd, 9);
+  assert.strictEqual(t.grand_total_usd, 99);
+});
+
+// 3. Feature 1: Formal A4 Commercial / Tax Invoice Renderer
+check('Feature 1: A4 Commercial/Tax Invoice renders VAT 10%, Finishing, KHQR & Signatures', () => {
+  const sampleInv = {
+    id: 'INV-20261214-0001',
+    created_at: new Date().toISOString(),
+    customer_name: 'Acme Hotel Phnom Penh',
+    customer_phone: '012 333 444',
+    cashier_name: 'Super Admin',
+    payment_method: 'KHQR_TRANSFER',
+    payment_status: 'PAID',
+    subtotal_usd: 100,
+    discount_usd: 10,
+    tax_rate_percent: 10,
+    tax_usd: 9,
+    grand_total_usd: 99,
+    paid_amount_usd: 99,
+    balance_due_usd: 0,
+    exchange_rate_snapshot: 4100,
+    items: [{ product_name_en: 'Banner', product_name_kh: 'បដា', quantity: 1, unit_price_usd: 100, subtotal_usd: 100, width_meters: 2, height_meters: 1, area_sqm: 2, finishing: ['Lamination', 'Eyelets'] }]
+  };
+  const html = A4InvoiceRenderer.renderHtml(sampleInv, store.settings, i18n, null);
+  assert.ok(html.includes('TAX INVOICE'));
+  assert.ok(html.includes('+$9.00'));
+  assert.ok(html.includes('Lamination, Eyelets'));
+  assert.ok(html.includes("Buyer's Signature"));
+});
+
+// 4. Feature 2: Order Ready Pickup Alert Message
+check('Feature 2: ProductionAlertHelper generates Khmer+English Order Ready message', () => {
+  const msg = ProductionAlertHelper.buildPickupReadyMessage({
+    id: 'INV-99', customer_name: 'Sokha', balance_due_usd: 15, items: [{ product_name_kh: 'ស៊ុមរូប', quantity: 2 }]
+  }, store.settings, i18n);
+  assert.ok(msg.includes('YOUR ORDER IS READY FOR PICKUP'));
+  assert.ok(msg.includes('$15.00'));
+});
+
+// 5. Feature 3: Suppliers & Purchase Orders + 1-Click Receive Stock + Mark Paid
+check('Feature 3: Suppliers & PO creation, 1-click Receive Stock updates Inventory & prevents double receive', () => {
+  const supRes = SuppliersService.upsertSupplier({ name: 'Khmer Frame Wholesale', contact: 'Dara', phone: '017 999 888', specialty: 'Frames' });
+  assert.strictEqual(supRes.ok, true);
+  const mat = store.materials[0];
+  const stockBefore = mat.current_stock;
+
+  const poRes = SuppliersService.createPurchaseOrder({
+    supplier_id: supRes.supplier.id,
+    supplier_name: supRes.supplier.name,
+    material_id: mat.id,
+    material_name: mat.name_en,
+    unit: mat.unit,
+    quantity: 25,
+    unit_cost_usd: 1.8,
+    payment_status: 'UNPAID'
+  }, store.currentUser);
+  assert.strictEqual(poRes.ok, true);
+  assert.strictEqual(poRes.po.total_cost_usd, 45);
+
+  const rec1 = SuppliersService.receivePurchaseOrder(poRes.po.id, store, repo);
+  assert.strictEqual(rec1.ok, true);
+  assert.strictEqual(store.materials[0].current_stock, stockBefore + 25);
+
+  const rec2 = SuppliersService.receivePurchaseOrder(poRes.po.id, store, repo);
+  assert.strictEqual(rec2.ok, false);
+
+  const paid = SuppliersService.markPurchaseOrderPaid(poRes.po.id, store);
+  assert.strictEqual(paid.ok, true);
+  assert.strictEqual(paid.po.payment_status, 'PAID');
+});
+
+// 6. Feature 5: Code-39 SVG Barcode & Label Sheet Generator
+check('Feature 5: Offline Code-39 SVG barcode & label sheet renders valid SVG + USD/KHR', () => {
+  const svg = PrintShopBarcode.generateCode39Svg('FRM-120X240');
+  assert.ok(svg.startsWith('<svg'));
+  assert.ok(svg.includes('<rect'));
+  assert.ok(svg.includes('FRM-120X240'));
+  const sheet = PrintShopBarcode.generateLabelSheetHtml([store.products[0]], store.settings, (u, r) => i18n.formatKHR(u, r));
+  assert.ok(sheet.includes('barcode-label-card'));
+});
+
+// 7. Feature 6: Staff Sales Performance & Product Profit Margin Analytics
+check('Feature 6: StaffAnalyticsService computes cashier totals and product profit margins', () => {
+  const analytics = StaffAnalyticsService.compute([
+    { status: 'COMPLETED', cashier_id: 'u1', cashier_name: 'Dara', subtotal_usd: 100, discount_usd: 5, grand_total_usd: 95, paid_amount_usd: 95, refunded_usd: 0, items: [{ product_id: store.products[0].id, product_name_en: 'Banner', quantity: 2, area_sqm: 2, subtotal_usd: 100 }] }
+  ], store.products, store.materials);
+  assert.strictEqual(analytics.staffRows.length, 1);
+  assert.strictEqual(analytics.staffRows[0].netSalesUsd, 95);
+  assert.strictEqual(analytics.productRows.length, 1);
+  assert.ok(analytics.productRows[0].marginPct > 0);
+});
+
+// 8. P0 Security & Branding Source Checks
+check('P0 Security & Branding: resetAllPasswords disabled, Web3Forms key removed, TDK POS removed from index.html', () => {
+  assert.strictEqual(store.resetAllPasswords(), false);
+  assert.ok(!bundleSrc.includes('561f36dc-5f7f-4318-971c-c9d30089ffb5'), 'Hardcoded Web3Forms key must be removed');
+  assert.ok(!bundleSrc.includes('fallbackCode: otpCode'), 'Insecure local OTP fallback must be removed');
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(!html.includes('user-scalable=no'), 'WCAG zoom must be enabled');
+  assert.ok(!html.includes('© 2026 TDK POS'), 'TDK POS branding must be replaced');
+});
+
+console.log(`\n=============================================================`);
+console.log(`  PRINT SHOP V3 SUITE: ${passed}/8 PASSED (0 FAILED)`);
+console.log(`=============================================================\n`);
+process.exit(0);

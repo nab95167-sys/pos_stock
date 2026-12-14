@@ -37,7 +37,7 @@
     SUPER_ADMIN: ['*'],
     ADMIN: [
       'dashboard', 'pos', 'production', 'quotations', 'customers', 'shift',
-      'inventory', 'invoices', 'debtors', 'products', 'categories',
+      'inventory', 'suppliers', 'invoices', 'debtors', 'products', 'categories',
       'reports', 'expenses', 'adjustments', 'settings',
       'POS_SELL', 'DISCOUNT_SMALL', 'DISCOUNT_RESTRICTED',
       'PRODUCT_CREATE_EDIT', 'PRODUCT_ARCHIVE', 'PRODUCT_CHANGE_PRICE',
@@ -47,7 +47,7 @@
     ],
     MANAGER: [
       'dashboard', 'pos', 'production', 'quotations', 'customers', 'shift',
-      'inventory', 'invoices', 'debtors', 'products', 'categories',
+      'inventory', 'suppliers', 'invoices', 'debtors', 'products', 'categories',
       'reports', 'expenses', 'adjustments',
       'POS_SELL', 'DISCOUNT_SMALL', 'DISCOUNT_RESTRICTED',
       'INVENTORY_ADJUST', 'VOID_INVOICE', 'REFUND_INVOICE',
@@ -63,7 +63,7 @@
       'EXPORT_REPORTS', 'AUDIT_VIEW'
     ],
     INVENTORY_STAFF: [
-      'dashboard', 'production', 'inventory', 'products', 'categories', 'adjustments',
+      'dashboard', 'production', 'inventory', 'suppliers', 'products', 'categories', 'adjustments',
       'INVENTORY_ADJUST'
     ]
   });

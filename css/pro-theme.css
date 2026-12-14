@@ -926,3 +926,213 @@ input[type="number"] {
     width: 100%;
   }
 }
+
+
+/* ==========================================================================
+   V3 COMMERCIAL POLISH: 1366x768 TABLES, COMPACT CART, DARK MODE & MOBILE
+   ========================================================================== */
+
+/* 1. Compact Enterprise Data Tables with Sticky Right Actions (fixes 1366x768 overflow) */
+.table-container {
+  overflow-x: auto;
+  position: relative;
+  max-width: 100%;
+}
+
+.app-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-table th {
+  font-size: 11px !important;
+  padding: 9px 10px !important;
+  white-space: nowrap;
+}
+
+.app-table td {
+  font-size: 12.5px !important;
+  padding: 9px 10px !important;
+  vertical-align: middle;
+}
+
+.app-table th:last-child,
+.app-table td:last-child {
+  position: sticky;
+  right: 0;
+  background: var(--bg-surface);
+  box-shadow: -8px 0 12px -6px rgba(15, 23, 42, 0.12);
+  z-index: 2;
+  white-space: nowrap;
+}
+
+.app-table thead th:last-child {
+  background: var(--bg-surface-alt);
+  z-index: 3;
+}
+
+[data-theme="dark"] .app-table th:last-child,
+[data-theme="dark"] .app-table td:last-child {
+  background: var(--bg-surface);
+  box-shadow: -8px 0 14px -4px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] .app-table thead th:last-child {
+  background: var(--bg-surface-alt);
+}
+
+/* 2. Compact Sidebar so all 15 items (incl. Suppliers & Settings) fit at 768px height */
+#app-sidebar .sidebar-nav {
+  padding: 8px 10px !important;
+  gap: 2px !important;
+}
+
+#app-sidebar .nav-group-title {
+  margin-top: 8px !important;
+  margin-bottom: 3px !important;
+  font-size: 10px !important;
+}
+
+#app-sidebar .nav-item {
+  padding: 7px 10px !important;
+  min-height: 32px !important;
+  font-size: 12.5px !important;
+}
+
+/* 3. Compact POS Cart Customer & Loyalty Strip at 1366x768 */
+.cart-customer-card {
+  padding: 8px 12px !important;
+  gap: 6px !important;
+}
+
+.cart-customer-card .form-select,
+.cart-customer-card .form-input {
+  height: 34px !important;
+  font-size: 12.5px !important;
+}
+
+.loyalty-member-card {
+  padding: 6px 10px !important;
+  margin-top: 4px !important;
+}
+
+/* Prevent collapsed-sidebar Dark Mode cart right-edge clipping at 1366px */
+.pos-container,
+.pos-layout {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+/* 4. Receipt / A4 Invoice Modal Bounds & Tab Bar */
+#receipt-modal-overlay .modal-dialog {
+  max-width: 820px !important;
+  width: min(94vw, 820px) !important;
+  max-height: calc(100vh - 32px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+#receipt-modal-overlay .modal-body {
+  overflow-y: auto !important;
+  flex: 1 1 auto !important;
+  max-height: calc(100vh - 170px) !important;
+}
+
+.receipt-mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-color);
+}
+
+.receipt-mode-tab {
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  transition: all 0.15s ease;
+}
+
+.receipt-mode-tab.active {
+  background: var(--primary-600, #4338ca);
+  color: #ffffff;
+}
+
+/* 5. Clean Dark Mode Scrollbars & Lifted Contrast */
+[data-theme="dark"] ::-webkit-scrollbar-track {
+  background: #0f172a;
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 999px;
+}
+
+[data-theme="dark"] .text-muted,
+[data-theme="dark"] .card-price-khr {
+  color: #94a3b8 !important;
+}
+
+[data-theme="dark"] .user-role-badge,
+[data-theme="dark"] .header-user-role {
+  color: #93c5fd !important;
+}
+
+/* Hide heavy scrollbar track under category pills while keeping smooth scroll */
+.pos-categories-bar::-webkit-scrollbar,
+.category-tabs::-webkit-scrollbar {
+  height: 4px;
+}
+
+/* 6. Responsive 1024px / 768px / 390px / 360px Fixes */
+@media (max-width: 1120px) {
+  .pos-shortcut-bar,
+  .pos-shortcuts-bar {
+    display: none !important;
+  }
+  .pos-products-grid,
+  .product-grid {
+    padding-bottom: 88px !important;
+  }
+}
+
+@media (max-width: 640px) {
+  #app-header .header-title-text,
+  #app-header h1 {
+    min-width: 110px !important;
+    font-size: 14px !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #app-header .header-sync-pill,
+  #app-header .header-lang-label-long {
+    display: none !important;
+  }
+  .pos-products-grid,
+  .product-grid {
+    padding-bottom: 92px !important;
+  }
+}
+
+/* 7. Accessible Focus & Coarse-Pointer Touch Targets */
+@media (pointer: coarse) {
+  .btn, .form-input, .form-select, .category-pill {
+    min-height: 42px;
+  }
+}
+
+/* Hide off-screen print container during normal screen rendering (shown only in @media print) */
+@media screen {
+  #receipt-print-area {
+    display: none !important;
+  }
+}
