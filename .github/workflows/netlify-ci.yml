@@ -1,0 +1,39 @@
+name: POS CI & Netlify Auto-Deploy Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run security regression tests
+        run: node tests/security-regression.test.js
+
+      - name: Run Print Shop V3 feature tests
+        run: node tests/printshop-v3-features.test.js
+
+      - name: Build clean Netlify dist/ artifact
+        run: node scripts/build-netlify.js
+
+      - name: Deploy to Netlify (when GitHub Secrets are configured)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.NETLIFY_AUTH_TOKEN != '' && secrets.NETLIFY_SITE_ID != ''
+        uses: nwtgck/actions-netlify@v3
+        with:
+          publish-dir: "./dist"
+          production-branch: main
+          production-deploy: true
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}

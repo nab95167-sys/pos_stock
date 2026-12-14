@@ -1,0 +1,46 @@
+# ==============================================================================
+# Netlify Auto-Deploy Configuration — Cambodia Print & Frame Pro POS
+# Connects directly to GitHub (https://github.com/nab95167-sys/pos_stock)
+# Every push to `main` runs tests/build and publishes ONLY public `dist/` assets.
+# ==============================================================================
+
+[build]
+  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node scripts/build-netlify.js"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[context.production]
+  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node scripts/build-netlify.js"
+
+[context.deploy-preview]
+  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node scripts/build-netlify.js"
+
+# Security Headers for All Responses
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "geolocation=(), microphone=(), camera=()"
+    Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://api.telegram.org; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
+
+# Prevent caching of HTML shell so users always receive latest security updates
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-store, no-cache, must-revalidate"
+
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-store, no-cache, must-revalidate"
+
+# SPA Fallback Routing
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
