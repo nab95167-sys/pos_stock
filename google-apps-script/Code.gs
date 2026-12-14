@@ -81,6 +81,19 @@ function doPost(e) {
     var payload = data.payload || {};
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
+    // --- RATE LIMITING & ANTI-BRUTE-FORCE PROTECTION (CacheService) ---
+    var cache = CacheService.getScriptCache();
+    var minuteBucket = 'rl_min_' + Math.floor(Date.now() / 60000);
+    var reqCount = parseInt(cache.get(minuteBucket) || '0', 10) + 1;
+    cache.put(minuteBucket, String(reqCount), 75);
+    if (reqCount > 90) {
+      return createJsonResponse({ success: false, code: 429, message: 'Too many requests. Please retry shortly.' });
+    }
+    var failLock = parseInt(cache.get('auth_fail_count') || '0', 10);
+    if (failLock >= 10) {
+      return createJsonResponse({ success: false, code: 429, message: 'Temporarily locked due to repeated invalid authentication attempts.' });
+    }
+
     // --- FAIL-CLOSED SECURITY TOKEN VERIFICATION (POST BODY ONLY) ---
     var storedToken = getConfiguredSyncToken();
     if (!storedToken) {
@@ -92,11 +105,15 @@ function doPost(e) {
     }
     var clientToken = typeof data.token === 'string' ? data.token.trim() : '';
     if (!clientToken || !constantTimeEquals(clientToken, storedToken)) {
+      cache.put('auth_fail_count', String(failLock + 1), 300);
       return createJsonResponse({
         success: false,
         code: 401,
         message: 'Unauthorized: Missing or invalid security token'
       });
+    }
+    if (failLock > 0) {
+      cache.remove('auth_fail_count');
     }
 
     if (action === 'ping') {

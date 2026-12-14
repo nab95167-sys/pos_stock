@@ -415,6 +415,61 @@ async function runAll() {
     assert.strictEqual(voidDup.reason, 'ALREADY_CANCELLED');
   });
 
+  console.log('\n=== 6. V3.5 HIGH-SECURITY INTEGRITY SEAL, TAMPER DETECTION & ZERO SECRET LEAKS ===');
+
+  await test('DataIntegrityGuard detects localStorage invoice & RBAC role tampering and evaluates SecurityPosture', async () => {
+    const { DataIntegrityGuard, SecurityWatchdog, SecurityPostureService } = require(path.join(ROOT, 'js/security/integrity-guard.js'));
+    localStorage.clear();
+
+    const invoices = [{ id: 'INV-1001', created_at: '2026-12-14T08:00:00Z', grand_total_usd: 120.00, paid_amount_usd: 120.00, balance_due_usd: 0, refunded_usd: 0, status: 'COMPLETED' }];
+    const users = [{ id: 'u_cash', username: 'dara', role: 'CASHIER', active: true, pin_hash: 'pbkdf2_sha256$120000$salt$hash' }];
+
+    // Seal legitimate state
+    await DataIntegrityGuard.sealState(invoices, users);
+    const cleanCheck = await DataIntegrityGuard.verifyAll(invoices, users, []);
+    assert.strictEqual(cleanCheck.intact, true, 'Sealed state should verify intact');
+
+    // Simulate DevTools attack: attacker lowers invoice total from $120 -> $12 and escalates CASHIER -> SUPER_ADMIN
+    const tamperedInvoices = [{ ...invoices[0], grand_total_usd: 12.00 }];
+    const tamperedUsers = [{ ...users[0], role: 'SUPER_ADMIN' }];
+    const tamperCheck = await DataIntegrityGuard.verifyAll(tamperedInvoices, tamperedUsers, []);
+    assert.strictEqual(tamperCheck.intact, false, 'Tampered ledger & RBAC must be detected');
+    assert.ok(tamperCheck.violations.includes('INVOICE_LEDGER_TAMPERED'), 'Must flag INVOICE_LEDGER_TAMPERED');
+    assert.ok(tamperCheck.violations.includes('USER_RBAC_ROSTER_TAMPERED'), 'Must flag USER_RBAC_ROSTER_TAMPERED');
+
+    // Verify 48-char cryptographic token generator & secret masking
+    const tok = SecurityWatchdog.generateSecureToken(48);
+    assert.strictEqual(tok.length, 48);
+    assert.notStrictEqual(tok, SecurityWatchdog.generateSecureToken(48));
+    assert.ok(SecurityWatchdog.maskSecret(tok).includes('••••••••'));
+
+    // Verify SecurityPostureService scores hardened config >= 90
+    const posture = await SecurityPostureService.evaluate({
+      settings: { auto_lock_inactivity: '5m', cloud_sync_token: tok, google_apps_script_url: 'https://script.google.com/macros/s/demo/exec' },
+      users,
+      invoices,
+      auditLogs: []
+    });
+    assert.ok(posture.score >= 90, `Expected hardened posture >= 90, got ${posture.score}`);
+  });
+
+  await test('Zero hardcoded CPPOS_SECURE_TOKEN_2026 defaults, zero Telegram GET token leaks, zero credential hint strings & strict headers', async () => {
+    const bundleSrc = fs.readFileSync(path.join(ROOT, 'js/pos-bundle.js'), 'utf8');
+    assert.ok(!bundleSrc.includes('superadmin / 1234'), 'Default credential hints must not exist in pos-bundle.js');
+    assert.ok(!bundleSrc.includes('sendMessage?chat_id='), 'Telegram GET URL token leak must be removed');
+    assert.ok(!bundleSrc.includes('placeholder="CPPOS_SECURE_TOKEN_2026"'), 'Hardcoded sync token placeholder must be removed');
+    assert.ok(bundleSrc.includes('btn-gen-sync-token'), '48-char CSPRNG sync token generator must be wired');
+    assert.ok(bundleSrc.includes('sec-live-scorecard-card'), 'Live Security Health Scorecard must exist in Settings -> Security');
+
+    const netlifyToml = fs.readFileSync(path.join(ROOT, 'netlify.toml'), 'utf8');
+    assert.ok(netlifyToml.includes('Cross-Origin-Opener-Policy = "same-origin"'), 'COOP header missing');
+    assert.ok(netlifyToml.includes('Cross-Origin-Resource-Policy = "same-origin"'), 'CORP header missing');
+    assert.ok(netlifyToml.includes('upgrade-insecure-requests;'), 'CSP upgrade-insecure-requests missing');
+
+    const gasCode = fs.readFileSync(path.join(ROOT, 'apps-script/Code.gs'), 'utf8');
+    assert.ok(gasCode.includes('auth_fail_count') && gasCode.includes('429'), 'Apps Script brute-force rate limiter missing');
+  });
+
   const passed = results.filter(r => r.passed).length;
   const failed = results.filter(r => !r.passed).length;
   console.log(`\n=============================================================`);

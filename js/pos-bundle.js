@@ -2290,6 +2290,350 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
+/* --- Module: js/security/integrity-guard.js --- */
+/**
+ * Cambodia Print & Frame Pro POS — High-Security Data Integrity Guard,
+ * Tamper Detection, Security Watchdog & Live Security Posture Scorecard
+ *
+ * Defense-in-Depth Controls:
+ * 1. Cryptographic SHA-256 Financial Ledger & RBAC Roster Seal (detects unauthorized DevTools edits).
+ * 2. Audit Log hash-chain integrity verification.
+ * 3. Instant terminal Quick-Lock shortcut (Ctrl+Shift+L) & anti-clickjacking frame guard.
+ * 4. High-entropy CSPRNG secret generator (48-char tokens for POS_SYNC_TOKEN).
+ * 5. Live 8-control Security Posture Evaluator (0–100 score) for Settings -> Security.
+ */
+(function (root) {
+  'use strict';
+
+  const INTEGRITY_SEAL_KEY = 'printpro_integrity_seal_v1';
+  const SEAL_DOMAIN = 'CAMBODIA_PRINT_POS_INTEGRITY_V1::';
+
+  function fallbackHashHex(str) {
+    // Deterministic 256-bit fallback digest for environments without Web Crypto subtle
+    let h1 = 0xdeadbeef ^ str.length;
+    let h2 = 0x41c6ce57 ^ str.length;
+    let h3 = 0x9e3779b9 ^ str.length;
+    let h4 = 0x85ebca6b ^ str.length;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+      h3 = Math.imul(h3 ^ ch, 2246822519);
+      h4 = Math.imul(h4 ^ ch, 3266489917);
+    }
+    const hex = (n) => ((n >>> 0).toString(16)).padStart(8, '0');
+    return `${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}${hex(h1 ^ h3)}${hex(h2 ^ h4)}${hex(h1 ^ h4)}${hex(h2 ^ h3)}`;
+  }
+
+  async function sha256Hex(message) {
+    const text = String(message || '');
+    try {
+      const c = (typeof crypto !== 'undefined' && crypto.subtle)
+        ? crypto.subtle
+        : (root.crypto && root.crypto.subtle ? root.crypto.subtle : null);
+      if (c && typeof TextEncoder !== 'undefined') {
+        const buf = await c.digest('SHA-256', new TextEncoder().encode(text));
+        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) {}
+    return fallbackHashHex(text);
+  }
+
+  function canonicalInvoiceDigestInput(invoices) {
+    const list = Array.isArray(invoices) ? invoices : [];
+    return list.map(inv => [
+      String(inv && inv.id || ''),
+      String(inv && inv.created_at || ''),
+      Number(inv && inv.grand_total_usd || 0).toFixed(2),
+      Number(inv && inv.paid_amount_usd || 0).toFixed(2),
+      Number(inv && inv.balance_due_usd || 0).toFixed(2),
+      Number(inv && inv.refunded_usd || 0).toFixed(2),
+      String(inv && inv.status || 'COMPLETED')
+    ].join('|')).join('\n');
+  }
+
+  function canonicalUsersDigestInput(users) {
+    const list = Array.isArray(users) ? users : [];
+    return list.map(u => [
+      String(u && u.id || ''),
+      String(u && u.username || '').toLowerCase(),
+      String(u && u.role || ''),
+      String(Boolean(u && u.active !== false)),
+      String(u && u.pin_hash || '').slice(0, 24)
+    ].join('|')).sort().join('\n');
+  }
+
+  class DataIntegrityGuard {
+    static SEAL_KEY = INTEGRITY_SEAL_KEY;
+
+    static async computeSeals(invoices, users) {
+      const invCount = Array.isArray(invoices) ? invoices.length : 0;
+      const usrCount = Array.isArray(users) ? users.length : 0;
+      const invDigest = await sha256Hex(SEAL_DOMAIN + 'INV::' + canonicalInvoiceDigestInput(invoices));
+      const usrDigest = await sha256Hex(SEAL_DOMAIN + 'USR::' + canonicalUsersDigestInput(users));
+      const combined = await sha256Hex(`${SEAL_DOMAIN}COMBINED::${invCount}:${invDigest}:${usrCount}:${usrDigest}`);
+      return {
+        version: 1,
+        invoice_count: invCount,
+        user_count: usrCount,
+        invoice_digest: invDigest,
+        user_digest: usrDigest,
+        combined_seal: combined,
+        sealed_at: new Date().toISOString()
+      };
+    }
+
+    static readStoredSeal() {
+      try {
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(INTEGRITY_SEAL_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    static async sealState(invoices, users) {
+      const seal = await this.computeSeals(invoices, users);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(INTEGRITY_SEAL_KEY, JSON.stringify(seal));
+        }
+      } catch (_) {}
+      return seal;
+    }
+
+    static verifyAuditLogChain(logs) {
+      if (!Array.isArray(logs) || logs.length === 0) {
+        return { intact: true, checked: 0, brokenCount: 0 };
+      }
+      // Verify prev_hash linkage on newer-first audit log entries that carry prev_hash/entry_hash
+      let checked = 0;
+      let brokenCount = 0;
+      for (let i = 0; i < logs.length - 1; i++) {
+        const curr = logs[i];
+        const prev = logs[i + 1];
+        if (curr && prev && curr.prev_hash && prev.entry_hash) {
+          checked += 1;
+          if (curr.prev_hash !== prev.entry_hash) {
+            brokenCount += 1;
+          }
+        }
+      }
+      return { intact: brokenCount === 0, checked, brokenCount };
+    }
+
+    /**
+     * Verify financial invoices, staff RBAC roster, and audit hash chain against stored cryptographic seals.
+     * Auto-initializes seal cleanly on first run after upgrade without false alarms.
+     */
+    static async verifyAll(invoices, users, auditLogs = []) {
+      const stored = this.readStoredSeal();
+      const current = await this.computeSeals(invoices, users);
+      const auditCheck = this.verifyAuditLogChain(auditLogs);
+      const violations = [];
+
+      if (!stored || !stored.combined_seal) {
+        // First run after V3.5 security upgrade: establish baseline seal
+        await this.sealState(invoices, users);
+        return {
+          intact: auditCheck.intact,
+          initialized: true,
+          violations: auditCheck.intact ? [] : ['AUDIT_CHAIN_BROKEN'],
+          auditCheck,
+          seal: current
+        };
+      }
+
+      if (stored.invoice_digest !== current.invoice_digest) {
+        violations.push('INVOICE_LEDGER_TAMPERED');
+      }
+      if (stored.user_digest !== current.user_digest) {
+        violations.push('USER_RBAC_ROSTER_TAMPERED');
+      }
+      if (stored.combined_seal !== current.combined_seal && violations.length === 0) {
+        violations.push('INTEGRITY_SEAL_MISMATCH');
+      }
+      if (!auditCheck.intact) {
+        violations.push('AUDIT_CHAIN_BROKEN');
+      }
+
+      return {
+        intact: violations.length === 0,
+        initialized: false,
+        violations,
+        auditCheck,
+        expectedSeal: stored,
+        actualSeal: current
+      };
+    }
+  }
+
+  class SecurityWatchdog {
+    static _bound = false;
+
+    static generateSecureToken(length = 48) {
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_';
+      const bytes = new Uint8Array(length);
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < length; i++) bytes[i] = Math.floor(Math.random() * 256);
+      }
+      let out = '';
+      for (let i = 0; i < length; i++) {
+        out += alphabet[bytes[i] % alphabet.length];
+      }
+      return out;
+    }
+
+    static maskSecret(val) {
+      const s = String(val || '').trim();
+      if (!s) return '(not set)';
+      if (s.length <= 8) return '••••••••';
+      return `${s.slice(0, 4)}••••••••${s.slice(-4)}`;
+    }
+
+    static init({ onQuickLock = null } = {}) {
+      if (this._bound || typeof window === 'undefined') return;
+      this._bound = true;
+
+      // 1. Defensive Clickjacking Frame-Buster (backup to X-Frame-Options: DENY & CSP frame-ancestors 'none')
+      try {
+        if (window.top !== window.self) {
+          window.top.location = window.self.location;
+        }
+      } catch (_) {}
+
+      // 2. Global Instant Terminal Lock Shortcut: Ctrl + Shift + L
+      if (typeof document !== 'undefined') {
+        document.addEventListener('keydown', (e) => {
+          if (e && e.ctrlKey && e.shiftKey && String(e.key || '').toLowerCase() === 'l') {
+            e.preventDefault();
+            if (typeof onQuickLock === 'function') {
+              onQuickLock();
+            }
+          }
+        });
+      }
+    }
+  }
+
+  class SecurityPostureService {
+    static async evaluate({ settings = {}, users = [], invoices = [], auditLogs = [] } = {}) {
+      const s = settings || {};
+      const checks = [];
+
+      // 1. HTTPS / Secure Context
+      const isSecureCtx = (typeof window === 'undefined')
+        ? true
+        : Boolean(
+            window.isSecureContext ||
+            (window.location && (
+              window.location.protocol === 'https:' ||
+              window.location.hostname === 'localhost' ||
+              window.location.hostname === '127.0.0.1' ||
+              /^https:|^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(window.location.origin || ''))
+            ))
+          );
+      checks.push({
+        id: 'HTTPS',
+        label: 'HTTPS / Secure Context',
+        pass: Boolean(isSecureCtx),
+        weight: 15,
+        detail: isSecureCtx ? 'Encrypted transport / Web Crypto active' : 'Serve over HTTPS in production'
+      });
+
+      // 2. PBKDF2-SHA256 Password Hashing
+      const activeUsers = (Array.isArray(users) ? users : []).filter(u => u && u.active !== false);
+      const pbkdf2Users = activeUsers.filter(u => typeof u.pin_hash === 'string' && u.pin_hash.startsWith('pbkdf2_sha256$'));
+      const allPbkdf2 = activeUsers.length > 0 && pbkdf2Users.length === activeUsers.length;
+      checks.push({
+        id: 'PBKDF2',
+        label: 'PBKDF2-SHA256 (120k iter) PIN Hashing',
+        pass: allPbkdf2,
+        weight: 15,
+        detail: allPbkdf2
+          ? `All ${activeUsers.length} active staff upgraded to PBKDF2-SHA256`
+          : `${pbkdf2Users.length}/${activeUsers.length} staff upgraded (legacy users auto-upgrade on next login)`
+      });
+
+      // 3. No Hardcoded Default Sync Token
+      const syncToken = String(s.cloud_sync_token || '').trim();
+      const badToken = syncToken === 'CPPOS_SECURE_TOKEN_2026' || (syncToken.length > 0 && syncToken.length < 32);
+      checks.push({
+        id: 'SYNC_TOKEN',
+        label: 'High-Entropy Sync Token (32+ chars)',
+        pass: !badToken,
+        weight: 15,
+        detail: badToken
+          ? 'Weak or default sync token detected — generate a 48-char secret in Cloud Sync'
+          : (syncToken.length >= 32 ? 'Strong 32+ char sync secret configured' : 'No weak sync token stored')
+      });
+
+      // 4. Idle Auto-Lock Enabled
+      const autoLock = s.auto_lock_inactivity || '5m';
+      const lockEnabled = autoLock !== 'never';
+      checks.push({
+        id: 'AUTO_LOCK',
+        label: 'Inactivity Auto-Lock Guard',
+        pass: lockEnabled,
+        weight: 10,
+        detail: lockEnabled ? `Auto-lock active (${autoLock}) + Ctrl+Shift+L quick lock` : 'Auto-lock disabled — enable 2m–15m timeout'
+      });
+
+      // 5. Financial Ledger & RBAC Integrity Seal
+      const integrity = await DataIntegrityGuard.verifyAll(invoices, users, auditLogs);
+      checks.push({
+        id: 'LEDGER_SEAL',
+        label: 'Financial Ledger & RBAC Integrity Seal',
+        pass: integrity.intact,
+        weight: 20,
+        detail: integrity.intact
+          ? `SHA-256 seal verified (${(invoices || []).length} invoices, ${(users || []).length} users)`
+          : `TAMPER ALERT: ${integrity.violations.join(', ')}`
+      });
+
+      // 6. Audit Log Chain Integrity
+      const auditOk = integrity.auditCheck ? integrity.auditCheck.intact : true;
+      checks.push({
+        id: 'AUDIT_CHAIN',
+        label: 'Tamper-Evident Audit Hash Chain',
+        pass: auditOk,
+        weight: 10,
+        detail: auditOk ? `Hash chain verified (${(auditLogs || []).length} records)` : 'Audit log chain discontinuity detected'
+      });
+
+      // 7. Server-Side Secret Relay (Zero Browser Bot Token)
+      const hasProxy = Boolean((s.backend_api_url && String(s.backend_api_url).trim()) || (s.google_apps_script_url && syncToken.length >= 32));
+      const hasBrowserBotToken = Boolean(s.telegram_bot_token && String(s.telegram_bot_token).trim());
+      const relayClean = !hasBrowserBotToken || hasProxy;
+      checks.push({
+        id: 'SERVER_RELAY',
+        label: 'Server-Side Secret Relay',
+        pass: relayClean && !hasBrowserBotToken,
+        weight: 15,
+        detail: !hasBrowserBotToken
+          ? (hasProxy ? 'Server/GAS relay active — zero Telegram bot token in browser' : 'Zero Telegram secret stored in browser')
+          : 'Telegram Bot Token stored in browser — move to Apps Script PropertiesService or Django .env'
+      });
+
+      const score = checks.reduce((sum, c) => sum + (c.pass ? c.weight : 0), 0);
+      const level = score >= 90 ? 'HIGH' : (score >= 70 ? 'MODERATE' : 'ATTENTION');
+      return { score, level, checks, integrity };
+    }
+  }
+
+  root.POS_SECURITY = root.POS_SECURITY || {};
+  root.POS_SECURITY.DataIntegrityGuard = DataIntegrityGuard;
+  root.POS_SECURITY.SecurityWatchdog = SecurityWatchdog;
+  root.POS_SECURITY.SecurityPostureService = SecurityPostureService;
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { DataIntegrityGuard, SecurityWatchdog, SecurityPostureService };
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+
 /* --- Module: js/features/print-shop-suite.js --- */
 /**
  * Cambodia Print & Frame Pro POS — Commercial Print & Frame Shop Feature Suite
@@ -3241,6 +3585,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
+
+
+
 
 
 
@@ -4268,6 +4616,16 @@
     }
   }
   KioskSecurityDefense.init();
+  if (_SEC && _SEC.SecurityWatchdog) {
+    _SEC.SecurityWatchdog.init({
+      onQuickLock: () => {
+        if (typeof AuthService !== 'undefined' && AuthService.lockTerminal) {
+          AuthService.lockTerminal();
+          if (typeof UIModal !== 'undefined') UIModal.notify('🔒 Terminal locked (Ctrl+Shift+L)', { type: 'info' });
+        }
+      }
+    });
+  }
 
   class SecurityAuditLog {
     static STORAGE_KEY = _SEC.AuditLogService.STORAGE_KEY;
@@ -8513,14 +8871,18 @@
         if (s.telegram_enabled === false) return { success: false, message: 'Telegram alerts are disabled' };
         const botToken = (s.telegram_bot_token || '').trim();
         const chatId = (s.telegram_chat_id || '').trim();
-        if (!botToken || !chatId || !invoice) {
-          if ((!botToken || !chatId) && s.telegram_enabled) {
-            console.warn('[Telegram Alert Warning] Missing bot token or chat ID in Settings');
+        const hasServerRelay = Boolean(
+          (s.backend_api_url && String(s.backend_api_url).trim()) ||
+          (s.google_apps_script_url && String(s.google_apps_script_url).trim() && s.cloud_sync_token && String(s.cloud_sync_token).trim().length >= 32)
+        );
+        if ((!hasServerRelay && (!botToken || !chatId)) || !invoice) {
+          if ((!botToken || !chatId) && !hasServerRelay && s.telegram_enabled) {
+            console.warn('[Telegram Alert Warning] Missing bot token/chat ID or server relay in Settings');
             if (typeof app !== 'undefined' && app.showToast) {
-              app.showToast('⚠️ Telegram Alert: សូមកំណត់ Bot Token និង Chat ID ក្នុង Settings ជាមុនសិន!', 'warning');
+              app.showToast('⚠️ Telegram Alert: Configure Server Relay or Bot Token & Chat ID in Settings.', 'warning');
             }
           }
-          return { success: false, message: 'Missing bot token, chat ID or invoice data' };
+          return { success: false, message: 'Missing server relay, bot token, chat ID or invoice data' };
         }
 
         const targetLang = lang || s.telegram_alert_lang || 'bilingual';
@@ -8530,14 +8892,13 @@
           ? fmt.formatSaleAlert(invoice, s, { lang: targetLang, invoices: this.invoices })
           : `<b>NEW SALE #${SecurityUtil.escapeHtml(invoice.id)}</b> — $${Number(invoice.grand_total_usd || 0).toFixed(2)}`;
 
-        const res = await this.sendTelegramPayload(botToken, chatId, messageHtml);
+        const res = await this.sendTelegramPayload(botToken, chatId, messageHtml, null, `sale_${invoice.id}`);
         if (!res.success) {
           console.warn('[Telegram Alert Error]', res.message);
           if (typeof app !== 'undefined' && app.showToast) {
             app.showToast(`⚠️ Telegram Alert មិនបានផ្ញើ: ${res.message}`, 'warning');
           }
         } else {
-          console.log('[Telegram Alert Sent Successfully]', res.result && res.result.message_id);
           if (typeof app !== 'undefined' && app.showToast) {
             app.showToast(`✓ បានផ្ញើសារដំណឹងលក់ទៅ Telegram!`, 'success');
           }
@@ -8552,19 +8913,42 @@
       }
     }
 
-    async sendTelegramPayload(botToken, chatId, messageHtml, replyMarkup = null) {
+    async sendTelegramPayload(botToken, chatId, messageHtml, replyMarkup = null, eventId = null) {
+      const s = this.settings || {};
+      const backendUrl = String(s.backend_api_url || '').trim();
+      const gasUrl = String(s.google_apps_script_url || '').trim();
+      const syncToken = String((this.sheetsRepo && this.sheetsRepo.getSecurityToken && this.sheetsRepo.getSecurityToken()) || s.cloud_sync_token || '').trim();
+      const hasStrongSyncToken = syncToken.length >= 32 && syncToken !== 'CPPOS_SECURE_TOKEN_2026';
+
+      // Strategy 1 (Highest Security): Server-Side Relay (Backend API or GAS PropertiesService — zero Bot Token in browser!)
+      if (backendUrl || (gasUrl && hasStrongSyncToken)) {
+        try {
+          const relayRes = await _SEC.IntegrationAdapter.sendNotification({
+            backendBaseUrl: backendUrl,
+            gasUrl: hasStrongSyncToken ? gasUrl : '',
+            syncToken: hasStrongSyncToken ? syncToken : '',
+            eventType: 'TELEGRAM_ALERT',
+            data: {
+              eventId: eventId || _SEC.MoneyService.generateId('tg'),
+              messageHtml
+            }
+          });
+          if (relayRes && relayRes.ok) {
+            return { success: true, channel: relayRes.channel || 'SERVER_RELAY', deduplicated: Boolean(relayRes.deduplicated) };
+          }
+        } catch (_) {}
+      }
+
+      // Strategy 2 (Fallback Direct HTTPS POST Only — NEVER uses GET query strings so tokens never leak in URLs/logs)
       let cleanToken = (botToken || '').trim();
       if (cleanToken.toLowerCase().startsWith('bot') && cleanToken.includes(':')) {
         cleanToken = cleanToken.slice(3).trim();
       }
       const cleanChatId = (chatId || '').trim();
       if (!cleanToken || !cleanChatId) {
-        return { success: false, message: 'Bot Token or Chat ID is missing' };
+        return { success: false, message: 'Server relay unavailable and browser Bot Token / Chat ID not configured.' };
       }
 
-      const gasUrl = this.settings.google_apps_script_url || '';
-
-      // Strategy 1: URLSearchParams POST (Simple CORS Request, avoids OPTIONS preflight)
       try {
         const url = `https://api.telegram.org/bot${cleanToken}/sendMessage`;
         const params = new URLSearchParams();
@@ -8575,70 +8959,19 @@
           params.append('reply_markup', typeof replyMarkup === 'string' ? replyMarkup : JSON.stringify(replyMarkup));
         }
 
-        const resp = await fetch(url, {
+        const resp = await _SEC.IntegrationAdapter.fetchWithTimeout(url, {
           method: 'POST',
           body: params
-        });
+        }, 10000);
         const data = await resp.json();
         if (data && data.ok) {
-          return { success: true, result: data.result };
-        } else {
-          return { success: false, message: (data && data.description) || `HTTP ${resp.status}: Telegram error` };
+          return { success: true, result: data.result, channel: 'DIRECT_POST' };
         }
-      } catch (directErr) {
-        console.warn('[Telegram Direct Form POST Failed, trying GAS / GET fallbacks...]', directErr);
-
-        // Strategy 2: Google Apps Script Web App Proxy (if configured)
-        if (gasUrl) {
-          try {
-            const gasResp = await fetch(gasUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              redirect: 'follow',
-              body: JSON.stringify({
-                action: 'sendTelegram',
-                token: (this.sheetsRepo && this.sheetsRepo.getSecurityToken) ? this.sheetsRepo.getSecurityToken() : 'CPPOS_SECURE_TOKEN_2026',
-                payload: {
-                  token: cleanToken,
-                  chat_id: cleanChatId,
-                  text: messageHtml,
-                  reply_markup: replyMarkup
-                }
-              })
-            });
-            const gasText = await gasResp.text();
-            let gasData;
-            try { gasData = JSON.parse(gasText); } catch(e) {}
-            if (gasData && gasData.ok) {
-              return { success: true, result: gasData.result };
-            } else if (gasData && gasData.description) {
-              return { success: false, message: gasData.description };
-            }
-          } catch (gasErr) {
-            console.warn('[Telegram GAS Proxy Fallback Failed]', gasErr);
-          }
-        }
-
-        // Strategy 3: GET query request
-        try {
-          let getUrl = `https://api.telegram.org/bot${cleanToken}/sendMessage?chat_id=${encodeURIComponent(cleanChatId)}&parse_mode=HTML&text=${encodeURIComponent(messageHtml)}`;
-          if (replyMarkup) {
-            getUrl += `&reply_markup=${encodeURIComponent(typeof replyMarkup === 'string' ? replyMarkup : JSON.stringify(replyMarkup))}`;
-          }
-          const getResp = await fetch(getUrl, { method: 'GET' });
-          const getData = await getResp.json();
-          if (getData && getData.ok) {
-            return { success: true, result: getData.result };
-          } else if (getData && getData.description) {
-            return { success: false, message: getData.description };
-          }
-        } catch (getErr) {
-          console.warn('[Telegram GET Fallback Failed]', getErr);
-        }
-
+        return { success: false, message: (data && data.description) || `HTTP ${resp.status}: Telegram rejected request` };
+      } catch (_) {
         return {
           success: false,
-          message: 'Network request error: Failed to fetch. Please refresh your browser (Ctrl+F5) to load the updated security permissions, or check your internet connection to Telegram.'
+          message: 'Unable to reach Telegram securely. Configure Server/Apps Script Relay in Settings for highest reliability & security.'
         };
       }
     }
@@ -8748,17 +9081,19 @@
 
     async sendTelegramTest(token, chatId, lang = 'bilingual') {
       try {
+        const s = this.settings || {};
         const cleanToken = (token || '').trim();
         const cleanChatId = (chatId || '').trim();
-        if (!cleanToken || !cleanChatId) {
-          return { success: false, message: 'Bot Token or Chat ID is empty' };
+        const hasRelay = Boolean((s.backend_api_url && String(s.backend_api_url).trim()) || (s.google_apps_script_url && s.cloud_sync_token && String(s.cloud_sync_token).trim().length >= 32));
+        if (!hasRelay && (!cleanToken || !cleanChatId)) {
+          return { success: false, message: 'Configure Server/GAS Relay (32+ char token) or enter Bot Token & Chat ID' };
         }
         const fmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter)
           || (typeof window !== 'undefined' && window.POS_FEATURES && window.POS_FEATURES.TelegramAlertFormatter);
         const testHtml = fmt
           ? fmt.formatTestAlert(this.settings || {}, lang)
           : `<b>Telegram Connected!</b>`;
-        return await this.sendTelegramPayload(cleanToken, cleanChatId, testHtml);
+        return await this.sendTelegramPayload(cleanToken, cleanChatId, testHtml, null, `test_${Date.now()}`);
       } catch (err) {
         return { success: false, message: 'Exception: ' + (err.message || 'Unable to connect') };
       }
@@ -18173,6 +18508,21 @@
 
         return `
           <div style="display: flex; flex-direction: column; gap: 20px; max-width: 900px;">
+            <!-- Live High-Security Health Scorecard & Tamper Detection -->
+            <div class="card" id="sec-live-scorecard-card" style="border: 1px solid var(--primary-200);">
+              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <div class="card-title">🔐 High-Security Integrity &amp; Tamper Monitor</div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span id="sec-live-score-badge" class="badge badge-primary font-bold" style="padding: 4px 10px;">Checking...</span>
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-verify-integrity">🔎 Verify Integrity</button>
+                  ${isSuperAdmin ? '<button type="button" class="btn btn-sm btn-primary" id="btn-reseal-ledger">🔏 Re-Seal Ledger</button>' : ''}
+                </div>
+              </div>
+              <div class="card-body" id="sec-live-scorecard-body" style="display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;">
+                <div class="text-muted">Evaluating cryptographic seals, audit chain, PBKDF2 status, and server relay...</div>
+              </div>
+            </div>
+
             <!-- Security Posture Overview Cards -->
             <div class="card">
               <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
@@ -18342,11 +18692,12 @@
                 </label>
                 <div style="position: relative; display: flex; align-items: center;">
                   <input type="password" class="form-input font-mono" id="set-cloud-sync-token-input" 
-                         placeholder="CPPOS_SECURE_TOKEN_2026" 
-                         value="${SecurityUtil.escapeHtml(s.cloud_sync_token || 'CPPOS_SECURE_TOKEN_2026')}" style="padding-right: 42px;">
+                         placeholder="Paste 32+ char POS_SYNC_TOKEN from Apps Script" 
+                         value="${SecurityUtil.escapeHtml((s.cloud_sync_token && s.cloud_sync_token !== 'CPPOS_SECURE_TOKEN_2026') ? s.cloud_sync_token : '')}" style="padding-right: 42px; flex: 1;">
                   <button type="button" id="btn-toggle-sync-token" class="btn-ghost" 
-                          style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; font-size: 15px; padding: 4px;" 
+                          style="position: absolute; right: 118px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; font-size: 15px; padding: 4px;" 
                           title="Show / Hide Token">👁️</button>
+                  <button type="button" id="btn-gen-sync-token" class="btn btn-sm btn-secondary" style="margin-left: 8px; white-space: nowrap;" title="Generate cryptographically random 48-char token">⚡ Generate</button>
                 </div>
                 <small style="color: var(--text-muted); font-size: 11.5px; display: block; margin-top: 4px;">
                   ${i18n.getLanguage() === 'kh' ? 'កូដសម្ងាត់សម្រាប់ផ្ទៀងផ្ទាត់ជាមួយ Google Apps Script ដើម្បីការពារអ្នកដទៃមិនឱ្យលួចកែ ឬលុបទិន្នន័យ។' : 'Pre-shared secret token verified by Google Apps Script to block unauthorized data manipulation.'}
@@ -19057,6 +19408,55 @@
       }
 
       if (this.activeTab === 'security') {
+        const renderLiveScorecard = async (notifyOnResult = false) => {
+          const bodyEl = this.container.querySelector('#sec-live-scorecard-body');
+          const badgeEl = this.container.querySelector('#sec-live-score-badge');
+          if (!bodyEl || !_SEC || !_SEC.SecurityPostureService) return;
+          const report = await _SEC.SecurityPostureService.evaluate({
+            settings: store.settings,
+            users: store.users,
+            invoices: store.invoices,
+            auditLogs: SecurityAuditLog.getLogs()
+          });
+          if (badgeEl) {
+            badgeEl.textContent = `Score: ${report.score}/100 (${report.level})`;
+            badgeEl.className = 'badge font-bold ' + (report.score >= 85 ? 'badge-success' : (report.score >= 65 ? 'badge-warning' : 'badge-danger'));
+          }
+          if (report.integrity && !report.integrity.intact) {
+            SecurityAuditLog.logEvent('STORAGE_TAMPER_DETECTED', 'DANGER', 'Integrity mismatch: ' + report.integrity.violations.join(', '));
+          }
+          bodyEl.innerHTML = report.checks.map(c => `
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--bg-surface-alt); border: 1px solid var(--border-color);">
+              <div>
+                <div style="font-weight: 700; color: var(--text-main);">${c.pass ? '✅' : '⚠️'} ${SecurityUtil.escapeHtml(c.label)}</div>
+                <div style="font-size: 11.5px; color: var(--text-muted);">${SecurityUtil.escapeHtml(c.detail)}</div>
+              </div>
+              <span class="badge ${c.pass ? 'badge-success' : 'badge-warning'}" style="font-size: 10px; flex-shrink: 0;">${c.pass ? 'PASS' : 'HARDEN'}</span>
+            </div>
+          `).join('') + '<div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">💡 Tip: Press <code>Ctrl + Shift + L</code> anywhere to lock the POS terminal immediately.</div>';
+          if (notifyOnResult) {
+            UIModal.notify(report.integrity.intact
+              ? `✅ Security Integrity Verified! Score: ${report.score}/100`
+              : `❌ TAMPER DETECTED: ${report.integrity.violations.join(', ')}`,
+              { type: report.integrity.intact ? 'success' : 'error' });
+          }
+        };
+        renderLiveScorecard(false);
+
+        const btnVerify = this.container.querySelector('#btn-verify-integrity');
+        if (btnVerify) btnVerify.onclick = () => renderLiveScorecard(true);
+
+        const btnReseal = this.container.querySelector('#btn-reseal-ledger');
+        if (btnReseal && isSuperAdmin) {
+          btnReseal.onclick = async () => {
+            if (_SEC && _SEC.DataIntegrityGuard) {
+              await _SEC.DataIntegrityGuard.sealState(store.invoices, store.users);
+              SecurityAuditLog.logEvent('LEDGER_RESEALED', 'INFO', 'Super Admin re-sealed cryptographic ledger & RBAC baseline.');
+              renderLiveScorecard(true);
+            }
+          };
+        }
+
         const btnSave = this.container.querySelector('#btn-save-security-settings');
         if (btnSave) {
           btnSave.onclick = () => {
@@ -19112,7 +19512,11 @@
             if (gasUrl.includes('/view')) gasUrl = gasUrl.split('/view')[0] + '/exec';
 
             const tokenInput = this.container.querySelector('#set-cloud-sync-token-input');
-            const syncToken = (tokenInput && tokenInput.value.trim()) ? tokenInput.value.trim() : (store.settings.cloud_sync_token || 'CPPOS_SECURE_TOKEN_2026');
+            const syncToken = (tokenInput && tokenInput.value.trim()) ? tokenInput.value.trim() : ((store.settings.cloud_sync_token && store.settings.cloud_sync_token !== 'CPPOS_SECURE_TOKEN_2026') ? store.settings.cloud_sync_token : '');
+            if (gasUrl && syncToken.length < 32) {
+              UIModal.notify('⚠️ High Security requires a 32+ character Cloud Sync Token (click ⚡ Generate and paste into Apps Script PropertiesService as POS_SYNC_TOKEN).', { type: 'warning' });
+              return;
+            }
             const syncMode = gasUrl ? 'GOOGLE_SHEETS' : (this.container.querySelector('#set-sync-mode')?.value || 'LOCAL');
 
             const saved = store.updateSettings({
@@ -21223,26 +21627,10 @@
 
     const btnResetAll = document.getElementById('btn-reset-all-passwords');
     if (btnResetAll) {
+      btnResetAll.style.display = 'none';
       btnResetAll.onclick = () => {
-        store.resetAllPasswords();
-        if (typeof BruteForceDefender !== 'undefined') {
-          BruteForceDefender.reset();
-        }
-        if (lockoutAlert) lockoutAlert.style.display = 'none';
-        if (errorAlert) errorAlert.style.display = 'none';
-        if (usernameInput) {
-          usernameInput.disabled = false;
-          usernameInput.value = 'superadmin';
-        }
-        if (passwordInput) {
-          passwordInput.disabled = false;
-          passwordInput.value = '1234';
-          passwordInput.focus();
-        }
-        document.querySelectorAll('.login-unlock-btn').forEach(b => b.disabled = false);
-        UIModal.notify(i18n.getLanguage() === 'kh' 
-          ? '✅ លេខសម្ងាត់ទាំងអស់ត្រូវបានកំណត់ឡើងវិញដោយជោគជ័យ!\n• Super Admin: superadmin / 1234\n• Admin: admin / 1111\n• Cashier: dara / 2222\n• Stock: vibol / 3333' 
-          : '✅ All passwords have been reset successfully!\n• Super Admin: superadmin / 1234\n• Admin: admin / 1111\n• Cashier: dara / 2222\n• Stock: vibol / 3333');
+        SecurityAuditLog.logEvent('UNSAFE_PASSWORD_RESET_BLOCKED', 'DANGER', 'Blocked legacy one-click password/lockout reset attempt.');
+        UIModal.notify('🔒 Security Policy: One-click password reset is disabled. Contact your Super Admin or use verified OTP recovery.', { type: 'error' });
       };
     }
 

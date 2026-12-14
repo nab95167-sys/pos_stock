@@ -23,6 +23,7 @@ const SECURITY_MODULES = [
   'js/security/audit-log.js',
   'js/security/backup-service.js',
   'js/security/integration-adapter.js',
+  'js/security/integrity-guard.js',
   'js/features/print-shop-suite.js'
 ];
 
@@ -1718,7 +1719,8 @@ function run() {
   }
 
   // ========================================================================
-  // V3.3 Executive Telegram Sale, Test & Pickup Alert Upgrade (Idempotent)
+  // V3.3 + V3.5 High-Security Executive Telegram Alert & Server-First Relay
+  // (Zero GET URL token leaks, zero hardcoded sync token, server-first proxy)
   // ========================================================================
   const newSendTelegramSaleAlert = `    async sendTelegramSaleAlert(invoice, lang = null) {
       try {
@@ -1726,14 +1728,18 @@ function run() {
         if (s.telegram_enabled === false) return { success: false, message: 'Telegram alerts are disabled' };
         const botToken = (s.telegram_bot_token || '').trim();
         const chatId = (s.telegram_chat_id || '').trim();
-        if (!botToken || !chatId || !invoice) {
-          if ((!botToken || !chatId) && s.telegram_enabled) {
-            console.warn('[Telegram Alert Warning] Missing bot token or chat ID in Settings');
+        const hasServerRelay = Boolean(
+          (s.backend_api_url && String(s.backend_api_url).trim()) ||
+          (s.google_apps_script_url && String(s.google_apps_script_url).trim() && s.cloud_sync_token && String(s.cloud_sync_token).trim().length >= 32)
+        );
+        if ((!hasServerRelay && (!botToken || !chatId)) || !invoice) {
+          if ((!botToken || !chatId) && !hasServerRelay && s.telegram_enabled) {
+            console.warn('[Telegram Alert Warning] Missing bot token/chat ID or server relay in Settings');
             if (typeof app !== 'undefined' && app.showToast) {
-              app.showToast('⚠️ Telegram Alert: សូមកំណត់ Bot Token និង Chat ID ក្នុង Settings ជាមុនសិន!', 'warning');
+              app.showToast('⚠️ Telegram Alert: Configure Server Relay or Bot Token & Chat ID in Settings.', 'warning');
             }
           }
-          return { success: false, message: 'Missing bot token, chat ID or invoice data' };
+          return { success: false, message: 'Missing server relay, bot token, chat ID or invoice data' };
         }
 
         const targetLang = lang || s.telegram_alert_lang || 'bilingual';
@@ -1743,14 +1749,13 @@ function run() {
           ? fmt.formatSaleAlert(invoice, s, { lang: targetLang, invoices: this.invoices })
           : \`<b>NEW SALE #\${SecurityUtil.escapeHtml(invoice.id)}</b> — $\${Number(invoice.grand_total_usd || 0).toFixed(2)}\`;
 
-        const res = await this.sendTelegramPayload(botToken, chatId, messageHtml);
+        const res = await this.sendTelegramPayload(botToken, chatId, messageHtml, null, \`sale_\${invoice.id}\`);
         if (!res.success) {
           console.warn('[Telegram Alert Error]', res.message);
           if (typeof app !== 'undefined' && app.showToast) {
             app.showToast(\`⚠️ Telegram Alert មិនបានផ្ញើ: \${res.message}\`, 'warning');
           }
         } else {
-          console.log('[Telegram Alert Sent Successfully]', res.result && res.result.message_id);
           if (typeof app !== 'undefined' && app.showToast) {
             app.showToast(\`✓ បានផ្ញើសារដំណឹងលក់ទៅ Telegram!\`, 'success');
           }
@@ -1769,24 +1774,98 @@ function run() {
   code = replaceBlock(
     code,
     '    async sendTelegramSaleAlert(invoice, lang = null) {',
-    '    async sendTelegramPayload(botToken, chatId, messageHtml, replyMarkup = null) {',
+    '    async sendTelegramPayload(',
     newSendTelegramSaleAlert,
-    'sendTelegramSaleAlert V3.3 executive design'
+    'sendTelegramSaleAlert V3.5 high-security relay'
+  );
+
+  const newSendTelegramPayload = `    async sendTelegramPayload(botToken, chatId, messageHtml, replyMarkup = null, eventId = null) {
+      const s = this.settings || {};
+      const backendUrl = String(s.backend_api_url || '').trim();
+      const gasUrl = String(s.google_apps_script_url || '').trim();
+      const syncToken = String((this.sheetsRepo && this.sheetsRepo.getSecurityToken && this.sheetsRepo.getSecurityToken()) || s.cloud_sync_token || '').trim();
+      const hasStrongSyncToken = syncToken.length >= 32 && syncToken !== 'CPPOS_SECURE_TOKEN_2026';
+
+      // Strategy 1 (Highest Security): Server-Side Relay (Backend API or GAS PropertiesService — zero Bot Token in browser!)
+      if (backendUrl || (gasUrl && hasStrongSyncToken)) {
+        try {
+          const relayRes = await _SEC.IntegrationAdapter.sendNotification({
+            backendBaseUrl: backendUrl,
+            gasUrl: hasStrongSyncToken ? gasUrl : '',
+            syncToken: hasStrongSyncToken ? syncToken : '',
+            eventType: 'TELEGRAM_ALERT',
+            data: {
+              eventId: eventId || _SEC.MoneyService.generateId('tg'),
+              messageHtml
+            }
+          });
+          if (relayRes && relayRes.ok) {
+            return { success: true, channel: relayRes.channel || 'SERVER_RELAY', deduplicated: Boolean(relayRes.deduplicated) };
+          }
+        } catch (_) {}
+      }
+
+      // Strategy 2 (Fallback Direct HTTPS POST Only — NEVER uses GET query strings so tokens never leak in URLs/logs)
+      let cleanToken = (botToken || '').trim();
+      if (cleanToken.toLowerCase().startsWith('bot') && cleanToken.includes(':')) {
+        cleanToken = cleanToken.slice(3).trim();
+      }
+      const cleanChatId = (chatId || '').trim();
+      if (!cleanToken || !cleanChatId) {
+        return { success: false, message: 'Server relay unavailable and browser Bot Token / Chat ID not configured.' };
+      }
+
+      try {
+        const url = \`https://api.telegram.org/bot\${cleanToken}/sendMessage\`;
+        const params = new URLSearchParams();
+        params.append('chat_id', cleanChatId);
+        params.append('text', messageHtml);
+        params.append('parse_mode', 'HTML');
+        if (replyMarkup) {
+          params.append('reply_markup', typeof replyMarkup === 'string' ? replyMarkup : JSON.stringify(replyMarkup));
+        }
+
+        const resp = await _SEC.IntegrationAdapter.fetchWithTimeout(url, {
+          method: 'POST',
+          body: params
+        }, 10000);
+        const data = await resp.json();
+        if (data && data.ok) {
+          return { success: true, result: data.result, channel: 'DIRECT_POST' };
+        }
+        return { success: false, message: (data && data.description) || \`HTTP \${resp.status}: Telegram rejected request\` };
+      } catch (_) {
+        return {
+          success: false,
+          message: 'Unable to reach Telegram securely. Configure Server/Apps Script Relay in Settings for highest reliability & security.'
+        };
+      }
+    }
+
+`;
+  code = replaceBlock(
+    code,
+    '    async sendTelegramPayload(',
+    '    async sendEmailResetCode(',
+    newSendTelegramPayload,
+    'sendTelegramPayload V3.5 server-first zero-GET-leak'
   );
 
   const newSendTelegramTest = `    async sendTelegramTest(token, chatId, lang = 'bilingual') {
       try {
+        const s = this.settings || {};
         const cleanToken = (token || '').trim();
         const cleanChatId = (chatId || '').trim();
-        if (!cleanToken || !cleanChatId) {
-          return { success: false, message: 'Bot Token or Chat ID is empty' };
+        const hasRelay = Boolean((s.backend_api_url && String(s.backend_api_url).trim()) || (s.google_apps_script_url && s.cloud_sync_token && String(s.cloud_sync_token).trim().length >= 32));
+        if (!hasRelay && (!cleanToken || !cleanChatId)) {
+          return { success: false, message: 'Configure Server/GAS Relay (32+ char token) or enter Bot Token & Chat ID' };
         }
         const fmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter)
           || (typeof window !== 'undefined' && window.POS_FEATURES && window.POS_FEATURES.TelegramAlertFormatter);
         const testHtml = fmt
           ? fmt.formatTestAlert(this.settings || {}, lang)
           : \`<b>Telegram Connected!</b>\`;
-        return await this.sendTelegramPayload(cleanToken, cleanChatId, testHtml);
+        return await this.sendTelegramPayload(cleanToken, cleanChatId, testHtml, null, \`test_\${Date.now()}\`);
       } catch (err) {
         return { success: false, message: 'Exception: ' + (err.message || 'Unable to connect') };
       }
@@ -1798,7 +1877,7 @@ function run() {
     "    async sendTelegramTest(token, chatId, lang = 'bilingual') {",
     "    voidInvoice(invoiceId, reason = '', options = {}) {",
     newSendTelegramTest,
-    'sendTelegramTest V3.3 executive preview'
+    'sendTelegramTest V3.5 executive preview'
   );
 
   const oldPickupTg = 'await store.sendTelegramPayload(s.telegram_bot_token, s.telegram_chat_id, `<b>✅ JOB READY FOR PICKUP</b>\\nInv: #${inv.id}\\nCustomer: ${SecurityUtil.escapeHtml(inv.customer_name)} (${SecurityUtil.escapeHtml(inv.customer_phone || \'\')})`).catch(() => {});';
@@ -2369,6 +2448,200 @@ function run() {
   if (code.includes(oldSettingsShellStart) && code.includes(oldSettingsShellEnd) && !code.includes('settings-workspace-shell')) {
     code = code.replace(oldSettingsShellStart, () => newSettingsShellStart);
     code = code.replace(oldSettingsShellEnd, () => newSettingsShellEnd);
+  }
+
+  // ========================================================================
+  // V3.5 High-Security Defense-in-Depth Hardening
+  // (Zero hardcoded sync tokens, zero leaked default credential hints,
+  //  Cryptographic Ledger/RBAC Integrity Seal, Security Watchdog & Live Scorecard)
+  // ========================================================================
+
+  // 1. Remove ALL hardcoded CPPOS_SECURE_TOKEN_2026 defaults & add 48-char CSPRNG token generator button
+  const oldSyncTokenInput = `                  <input type="password" class="form-input font-mono" id="set-cloud-sync-token-input" 
+                         placeholder="CPPOS_SECURE_TOKEN_2026" 
+                         value="\${SecurityUtil.escapeHtml(s.cloud_sync_token || 'CPPOS_SECURE_TOKEN_2026')}" style="padding-right: 42px;">
+                  <button type="button" id="btn-toggle-sync-token" class="btn-ghost" 
+                          style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; font-size: 15px; padding: 4px;" 
+                          title="Show / Hide Token">👁️</button>
+                </div>`;
+  const newSyncTokenInput = `                  <input type="password" class="form-input font-mono" id="set-cloud-sync-token-input" 
+                         placeholder="Paste 32+ char POS_SYNC_TOKEN from Apps Script" 
+                         value="\${SecurityUtil.escapeHtml((s.cloud_sync_token && s.cloud_sync_token !== 'CPPOS_SECURE_TOKEN_2026') ? s.cloud_sync_token : '')}" style="padding-right: 42px; flex: 1;">
+                  <button type="button" id="btn-toggle-sync-token" class="btn-ghost" 
+                          style="position: absolute; right: 118px; top: 50%; transform: translateY(-50%); border: none; background: transparent; cursor: pointer; font-size: 15px; padding: 4px;" 
+                          title="Show / Hide Token">👁️</button>
+                  <button type="button" id="btn-gen-sync-token" class="btn btn-sm btn-secondary" style="margin-left: 8px; white-space: nowrap;" title="Generate cryptographically random 48-char token">⚡ Generate</button>
+                </div>`;
+  if (code.includes(oldSyncTokenInput)) {
+    code = code.replace(oldSyncTokenInput, () => newSyncTokenInput);
+  }
+
+  const oldSyncTokenSave = `const syncToken = (tokenInput && tokenInput.value.trim()) ? tokenInput.value.trim() : (store.settings.cloud_sync_token || 'CPPOS_SECURE_TOKEN_2026');`;
+  const newSyncTokenSave = `const syncToken = (tokenInput && tokenInput.value.trim()) ? tokenInput.value.trim() : ((store.settings.cloud_sync_token && store.settings.cloud_sync_token !== 'CPPOS_SECURE_TOKEN_2026') ? store.settings.cloud_sync_token : '');
+            if (gasUrl && syncToken.length < 32) {
+              UIModal.notify('⚠️ High Security requires a 32+ character Cloud Sync Token (click ⚡ Generate and paste into Apps Script PropertiesService as POS_SYNC_TOKEN).', { type: 'warning' });
+              return;
+            }`;
+  if (code.includes(oldSyncTokenSave)) {
+    code = code.replace(oldSyncTokenSave, () => newSyncTokenSave);
+  }
+
+  const oldToggleSyncBind = `        const btnToggleSync = this.container.querySelector('#btn-toggle-sync-token');`;
+  const newToggleSyncBind = `        const btnGenSync = this.container.querySelector('#btn-gen-sync-token');
+        if (btnGenSync) {
+          btnGenSync.onclick = () => {
+            const input = this.container.querySelector('#set-cloud-sync-token-input');
+            if (!input) return;
+            const gen = _SEC.SecurityWatchdog.generateSecureToken(48);
+            input.value = gen;
+            input.type = 'text';
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(gen).catch(() => {});
+            UIModal.notify('✅ Generated 48-char cryptographic POS_SYNC_TOKEN (copied to clipboard). Save it in Apps Script PropertiesService!', { type: 'success' });
+          };
+        }
+        const btnToggleSync = this.container.querySelector('#btn-toggle-sync-token');`;
+  if (code.includes(oldToggleSyncBind) && !code.includes('#btn-gen-sync-token')) {
+    code = code.replace(oldToggleSyncBind, () => newToggleSyncBind);
+  }
+
+  // 2. Eliminate legacy lockout-bypass & default credential hints in login controller
+  const oldBtnResetBlock = `    const btnResetAll = document.getElementById('btn-reset-all-passwords');
+    if (btnResetAll) {
+      btnResetAll.onclick = () => {
+        store.resetAllPasswords();
+        if (typeof BruteForceDefender !== 'undefined') {
+          BruteForceDefender.reset();
+        }
+        if (lockoutAlert) lockoutAlert.style.display = 'none';
+        if (errorAlert) errorAlert.style.display = 'none';
+        if (usernameInput) {
+          usernameInput.disabled = false;
+          usernameInput.value = 'superadmin';
+        }
+        if (passwordInput) {
+          passwordInput.disabled = false;
+          passwordInput.value = '1234';
+          passwordInput.focus();
+        }
+        document.querySelectorAll('.login-unlock-btn').forEach(b => b.disabled = false);
+        UIModal.notify(i18n.getLanguage() === 'kh' 
+          ? '✅ លេខសម្ងាត់ទាំងអស់ត្រូវបានកំណត់ឡើងវិញដោយជោគជ័យ!\\n• Super Admin: superadmin / 1234\\n• Admin: admin / 1111\\n• Cashier: dara / 2222\\n• Stock: vibol / 3333' 
+          : '✅ All passwords have been reset successfully!\\n• Super Admin: superadmin / 1234\\n• Admin: admin / 1111\\n• Cashier: dara / 2222\\n• Stock: vibol / 3333');
+      };
+    }`;
+  const newBtnResetBlock = `    const btnResetAll = document.getElementById('btn-reset-all-passwords');
+    if (btnResetAll) {
+      btnResetAll.style.display = 'none';
+      btnResetAll.onclick = () => {
+        SecurityAuditLog.logEvent('UNSAFE_PASSWORD_RESET_BLOCKED', 'DANGER', 'Blocked legacy one-click password/lockout reset attempt.');
+        UIModal.notify('🔒 Security Policy: One-click password reset is disabled. Contact your Super Admin or use verified OTP recovery.', { type: 'error' });
+      };
+    }`;
+  if (code.includes(oldBtnResetBlock)) {
+    code = code.replace(oldBtnResetBlock, () => newBtnResetBlock);
+  }
+
+  // 3. Auto-seal financial ledger & staff roster + initialize SecurityWatchdog (Ctrl+Shift+L & anti-clickjacking)
+  const oldWatchdogAnchor = `  KioskSecurityDefense.init();`;
+  const newWatchdogAnchor = `  KioskSecurityDefense.init();
+  if (_SEC && _SEC.SecurityWatchdog) {
+    _SEC.SecurityWatchdog.init({
+      onQuickLock: () => {
+        if (typeof AuthService !== 'undefined' && AuthService.lockTerminal) {
+          AuthService.lockTerminal();
+          if (typeof UIModal !== 'undefined') UIModal.notify('🔒 Terminal locked (Ctrl+Shift+L)', { type: 'info' });
+        }
+      }
+    });
+  }`;
+  if (code.includes(oldWatchdogAnchor) && !code.includes('SecurityWatchdog.init(')) {
+    code = code.replace(oldWatchdogAnchor, () => newWatchdogAnchor);
+  }
+
+  // Auto-update cryptographic integrity seal after sale commit
+  const oldSaleEmitAnchor = `        this.emit('invoice:created', invoice);`;
+  const newSaleEmitAnchor = `        if (_SEC && _SEC.DataIntegrityGuard) { _SEC.DataIntegrityGuard.sealState(this.invoices, this.users).catch(() => {}); }
+        this.emit('invoice:created', invoice);`;
+  if (code.includes(oldSaleEmitAnchor) && !code.includes('DataIntegrityGuard.sealState(this.invoices, this.users)')) {
+    code = code.replace(oldSaleEmitAnchor, () => newSaleEmitAnchor);
+  }
+
+  // 4. Inject Live High-Security Scorecard & Tamper Detection Card into Settings -> Security
+  const oldSecPostureCard = `            <!-- Security Posture Overview Cards -->`;
+  const newSecPostureCard = `            <!-- Live High-Security Health Scorecard & Tamper Detection -->
+            <div class="card" id="sec-live-scorecard-card" style="border: 1px solid var(--primary-200);">
+              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <div class="card-title">🔐 High-Security Integrity &amp; Tamper Monitor</div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span id="sec-live-score-badge" class="badge badge-primary font-bold" style="padding: 4px 10px;">Checking...</span>
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-verify-integrity">🔎 Verify Integrity</button>
+                  \${isSuperAdmin ? '<button type="button" class="btn btn-sm btn-primary" id="btn-reseal-ledger">🔏 Re-Seal Ledger</button>' : ''}
+                </div>
+              </div>
+              <div class="card-body" id="sec-live-scorecard-body" style="display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;">
+                <div class="text-muted">Evaluating cryptographic seals, audit chain, PBKDF2 status, and server relay...</div>
+              </div>
+            </div>
+
+            <!-- Security Posture Overview Cards -->`;
+  if (code.includes(oldSecPostureCard) && !code.includes('id="sec-live-scorecard-card"')) {
+    code = code.replace(oldSecPostureCard, () => newSecPostureCard);
+  }
+
+  const oldSecBindAnchor = `      if (this.activeTab === 'security') {\n        const btnSave = this.container.querySelector('#btn-save-security-settings');`;
+  const newSecBindAnchor = `      if (this.activeTab === 'security') {
+        const renderLiveScorecard = async (notifyOnResult = false) => {
+          const bodyEl = this.container.querySelector('#sec-live-scorecard-body');
+          const badgeEl = this.container.querySelector('#sec-live-score-badge');
+          if (!bodyEl || !_SEC || !_SEC.SecurityPostureService) return;
+          const report = await _SEC.SecurityPostureService.evaluate({
+            settings: store.settings,
+            users: store.users,
+            invoices: store.invoices,
+            auditLogs: SecurityAuditLog.getLogs()
+          });
+          if (badgeEl) {
+            badgeEl.textContent = \`Score: \${report.score}/100 (\${report.level})\`;
+            badgeEl.className = 'badge font-bold ' + (report.score >= 85 ? 'badge-success' : (report.score >= 65 ? 'badge-warning' : 'badge-danger'));
+          }
+          if (report.integrity && !report.integrity.intact) {
+            SecurityAuditLog.logEvent('STORAGE_TAMPER_DETECTED', 'DANGER', 'Integrity mismatch: ' + report.integrity.violations.join(', '));
+          }
+          bodyEl.innerHTML = report.checks.map(c => \`
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--bg-surface-alt); border: 1px solid var(--border-color);">
+              <div>
+                <div style="font-weight: 700; color: var(--text-main);">\${c.pass ? '✅' : '⚠️'} \${SecurityUtil.escapeHtml(c.label)}</div>
+                <div style="font-size: 11.5px; color: var(--text-muted);">\${SecurityUtil.escapeHtml(c.detail)}</div>
+              </div>
+              <span class="badge \${c.pass ? 'badge-success' : 'badge-warning'}" style="font-size: 10px; flex-shrink: 0;">\${c.pass ? 'PASS' : 'HARDEN'}</span>
+            </div>
+          \`).join('') + '<div style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;">💡 Tip: Press <code>Ctrl + Shift + L</code> anywhere to lock the POS terminal immediately.</div>';
+          if (notifyOnResult) {
+            UIModal.notify(report.integrity.intact
+              ? \`✅ Security Integrity Verified! Score: \${report.score}/100\`
+              : \`❌ TAMPER DETECTED: \${report.integrity.violations.join(', ')}\`,
+              { type: report.integrity.intact ? 'success' : 'error' });
+          }
+        };
+        renderLiveScorecard(false);
+
+        const btnVerify = this.container.querySelector('#btn-verify-integrity');
+        if (btnVerify) btnVerify.onclick = () => renderLiveScorecard(true);
+
+        const btnReseal = this.container.querySelector('#btn-reseal-ledger');
+        if (btnReseal && isSuperAdmin) {
+          btnReseal.onclick = async () => {
+            if (_SEC && _SEC.DataIntegrityGuard) {
+              await _SEC.DataIntegrityGuard.sealState(store.invoices, store.users);
+              SecurityAuditLog.logEvent('LEDGER_RESEALED', 'INFO', 'Super Admin re-sealed cryptographic ledger & RBAC baseline.');
+              renderLiveScorecard(true);
+            }
+          };
+        }
+
+        const btnSave = this.container.querySelector('#btn-save-security-settings');`;
+  if (code.includes(oldSecBindAnchor) && !code.includes('renderLiveScorecard')) {
+    code = code.replace(oldSecBindAnchor, () => newSecBindAnchor);
   }
 
   // Fix minor stray parentheses on empty-cart VAT display
