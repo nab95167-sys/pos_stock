@@ -1438,6 +1438,220 @@ function run() {
     }
   }
 
+  // V3.2 POS Register Sound Effects (Web Audio API — zero external MP3s, shared AudioContext, 1-click mute toggle)
+  const oldSoundClass = `  class SoundEffects {
+    static playBarcodeBeep() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(1760, ctx.currentTime);
+        gain.gain.setValueAtTime(0.12, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.08);
+      } catch (e) {}
+    }
+  }`;
+  const newSoundClass = `  class SoundEffects {
+    static _ctx = null;
+    static STORAGE_KEY = 'printpro_pos_sound';
+
+    static isEnabled() {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const v = localStorage.getItem(this.STORAGE_KEY);
+          if (v === 'off' || v === 'false') return false;
+        }
+      } catch (_) {}
+      return true;
+    }
+
+    static setEnabled(enabled) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(this.STORAGE_KEY, enabled ? 'on' : 'off');
+        }
+      } catch (_) {}
+      return this.isEnabled();
+    }
+
+    static toggle() {
+      const next = !this.isEnabled();
+      this.setEnabled(next);
+      if (next) this.playTap();
+      return next;
+    }
+
+    static _getCtx() {
+      try {
+        const AudioCtx = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
+        if (!AudioCtx) return null;
+        if (!this._ctx || this._ctx.state === 'closed') {
+          this._ctx = new AudioCtx();
+        }
+        if (this._ctx.state === 'suspended' && typeof this._ctx.resume === 'function') {
+          this._ctx.resume().catch(() => {});
+        }
+        return this._ctx;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    static _tone({ freq = 880, endFreq = null, duration = 0.075, type = 'sine', volume = 0.14, delay = 0 } = {}) {
+      if (!this.isEnabled()) return;
+      try {
+        const ctx = this._getCtx();
+        if (!ctx) return;
+        const start = ctx.currentTime + delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, start);
+        if (endFreq && endFreq !== freq) {
+          osc.frequency.exponentialRampToValueAtTime(endFreq, start + duration);
+        }
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(volume, start + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + duration + 0.01);
+      } catch (_) {}
+    }
+
+    static playBarcodeBeep() {
+      this._tone({ freq: 1760, duration: 0.08, type: 'sine', volume: 0.12 });
+    }
+
+    /** Crisp pleasant POS pop/chime when clicking a sale product card */
+    static playAddToCart() {
+      this._tone({ freq: 880, endFreq: 1175, duration: 0.065, type: 'triangle', volume: 0.14 });
+      this._tone({ freq: 1318.5, duration: 0.055, type: 'sine', volume: 0.09, delay: 0.045 });
+    }
+
+    /** Soft tactile tap (opening estimator / button feedback) */
+    static playTap() {
+      this._tone({ freq: 660, endFreq: 784, duration: 0.045, type: 'sine', volume: 0.09 });
+    }
+
+    /** Soft low tick when removing/clearing cart items */
+    static playRemove() {
+      this._tone({ freq: 420, endFreq: 280, duration: 0.06, type: 'sine', volume: 0.10 });
+    }
+
+    /** Subtle warning double-buzz when item is out of stock or blocked */
+    static playError() {
+      this._tone({ freq: 240, duration: 0.08, type: 'sawtooth', volume: 0.08 });
+      this._tone({ freq: 190, duration: 0.10, type: 'sawtooth', volume: 0.08, delay: 0.095 });
+    }
+
+    /** Cash-register harmonic success chime on completed checkout */
+    static playSaleComplete() {
+      this._tone({ freq: 523.25, duration: 0.09, type: 'triangle', volume: 0.13, delay: 0 });
+      this._tone({ freq: 659.25, duration: 0.09, type: 'triangle', volume: 0.13, delay: 0.07 });
+      this._tone({ freq: 783.99, duration: 0.12, type: 'triangle', volume: 0.14, delay: 0.14 });
+      this._tone({ freq: 1046.5, duration: 0.18, type: 'sine', volume: 0.12, delay: 0.21 });
+    }
+  }`;
+  if (code.includes(oldSoundClass)) {
+    code = code.replace(oldSoundClass, () => newSoundClass);
+  }
+
+  // Trigger SoundEffects on POS product clicks (fixed, area-based, out-of-stock)
+  const oldCardClick = `          if (card.classList.contains('out-of-stock')) {
+            this.replayCardAnimation(card, 'card-denied');
+            return;
+          }
+
+          if (prod.pricing_type === 'AREA_BASED') {
+            this.replayCardAnimation(card, 'card-pressed');
+            this.estimatorModal.open(prod);
+          } else {
+            store.addToCart(prod, { quantity: 1 });
+            this.replayCardAnimation(card, 'just-added');
+            this.bumpMobileCartButton();
+          }`;
+  const newCardClick = `          if (card.classList.contains('out-of-stock')) {
+            SoundEffects.playError();
+            this.replayCardAnimation(card, 'card-denied');
+            return;
+          }
+
+          if (prod.pricing_type === 'AREA_BASED') {
+            SoundEffects.playTap();
+            this.replayCardAnimation(card, 'card-pressed');
+            this.estimatorModal.open(prod);
+          } else {
+            SoundEffects.playAddToCart();
+            store.addToCart(prod, { quantity: 1 });
+            this.replayCardAnimation(card, 'just-added');
+            this.bumpMobileCartButton();
+          }`;
+  if (code.includes(oldCardClick)) {
+    code = code.replace(oldCardClick, () => newCardClick);
+  }
+
+  // Trigger sound when adding from EstimatorModal & completing checkout
+  const oldEstClose = `            note: customNote,
+            notes: customNote
+          });
+
+          this.close();`;
+  const newEstClose = `            note: customNote,
+            notes: customNote
+          });
+
+          SoundEffects.playAddToCart();
+          this.close();`;
+  if (code.includes(oldEstClose)) {
+    code = code.replace(oldEstClose, () => newEstClose);
+  }
+
+  const oldPaySuccess = `          this.close();
+          if (this.onSuccess) {
+            this.onSuccess(result.invoice);
+          }`;
+  const newPaySuccess = `          SoundEffects.playSaleComplete();
+          this.close();
+          if (this.onSuccess) {
+            this.onSuccess(result.invoice);
+          }`;
+  if (code.includes(oldPaySuccess)) {
+    code = code.replace(oldPaySuccess, () => newPaySuccess);
+  }
+
+  // Add compact 1-click Mute/Unmute Sound button inside POS Cart Header
+  const oldCartHeaderActions = `<div class="cart-header-actions">`;
+  const newCartHeaderActions = `<div class="cart-header-actions">
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-pos-sound" title="Toggle POS Click Sound (បើក/បិទសំឡេង)" style="padding: 0 7px; font-size: 13px; border: 1px solid var(--border-color);">\${SoundEffects.isEnabled() ? '🔊' : '🔇'}</button>`;
+  if (code.includes(oldCartHeaderActions) && !code.includes('id="btn-toggle-pos-sound"')) {
+    code = code.replace(oldCartHeaderActions, () => newCartHeaderActions);
+  }
+
+  const oldClearBtnBind = `const clearBtn = this.container.querySelector('#btn-clear-cart');`;
+  const newClearBtnBind = `const soundToggleBtn = this.container.querySelector('#btn-toggle-pos-sound');
+      if (soundToggleBtn) {
+        soundToggleBtn.onclick = () => {
+          const on = SoundEffects.toggle();
+          soundToggleBtn.textContent = on ? '🔊' : '🔇';
+        };
+      }
+      const clearBtn = this.container.querySelector('#btn-clear-cart');`;
+  if (code.includes(oldClearBtnBind) && !code.includes('#btn-toggle-pos-sound')) {
+    code = code.replace(oldClearBtnBind, () => newClearBtnBind);
+  }
+
+  // Fix minor stray parentheses on empty-cart VAT display
+  code = code.replace(/\+\$\(\$\{Number\(totals\.tax_usd \|\| 0\)\.toFixed\(2\)\}\)/g, () => '+$${Number(totals.tax_usd || 0).toFixed(2)}');
+
   fs.writeFileSync(BUNDLE_PATH, code, 'utf8');
   console.log(`[build-bundle] Successfully built ${BUNDLE_PATH} (${code.length} bytes)`);
 }

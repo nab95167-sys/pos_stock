@@ -204,7 +204,15 @@ check('P0 Security & Branding: resetAllPasswords disabled, Web3Forms key removed
   assert.ok(!html.includes('© 2026 TDK POS'), 'TDK POS branding must be replaced');
 });
 
+// 9. POS Register Sound Effects & Mute Toggle
+check('POS Sound Effects: playAddToCart, playSaleComplete, toggle mute & product click wiring', () => {
+  assert.ok(bundleSrc.includes('static playAddToCart()'), 'SoundEffects.playAddToCart missing');
+  assert.ok(bundleSrc.includes('static playSaleComplete()'), 'SoundEffects.playSaleComplete missing');
+  assert.ok(bundleSrc.includes('SoundEffects.playAddToCart();'), 'POS product click must call playAddToCart()');
+  assert.ok(bundleSrc.includes('id="btn-toggle-pos-sound"'), 'POS Cart sound mute toggle button missing');
+});
+
 console.log(`\n=============================================================`);
-console.log(`  PRINT SHOP V3 SUITE: ${passed}/8 PASSED (0 FAILED)`);
+console.log(`  PRINT SHOP V3 SUITE: ${passed}/9 PASSED (0 FAILED)`);
 console.log(`=============================================================\n`);
 process.exit(0);
