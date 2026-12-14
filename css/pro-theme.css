@@ -1136,3 +1136,168 @@ input[type="number"] {
     display: none !important;
   }
 }
+
+/* ==========================================================================
+   V3.4 ENTERPRISE UX/UI MAINTENANCE
+   Uniform SVG Icons, Sticky Table Actions Hover, Vertical Settings Rail,
+   Bottom-Center Non-Blocking Toasts & Reduced-Motion Accessibility
+   ========================================================================== */
+
+/* 1. Crisp Uniform Lucide-Style SVG Icons in Sidebar */
+#app-sidebar .nav-icon,
+#app-sidebar .sidebar-logout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color 0.15s ease, transform 0.15s ease;
+}
+
+#app-sidebar .pos-svg-icon {
+  display: block;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+#app-sidebar .nav-item:hover .nav-icon,
+#app-sidebar .nav-item.active .nav-icon {
+  color: currentColor;
+}
+
+#app-sidebar .sidebar-logout-btn:hover .sidebar-logout-icon {
+  color: var(--danger, #ef4444);
+}
+
+/* 2. Sticky Right Actions Column — Complete Coverage & Hover Sync */
+.data-table th:last-child,
+.data-table td:last-child {
+  position: sticky;
+  right: 0;
+  background: var(--bg-surface);
+  box-shadow: -8px 0 12px -6px rgba(15, 23, 42, 0.12);
+  z-index: 2;
+  white-space: nowrap;
+}
+
+.data-table thead th:last-child {
+  background: var(--bg-surface-alt);
+  z-index: 3;
+}
+
+.app-table tbody tr:hover td:last-child,
+.data-table tbody tr:hover td:last-child {
+  background: var(--bg-surface-alt);
+}
+
+[data-theme="dark"] .data-table th:last-child,
+[data-theme="dark"] .data-table td:last-child {
+  background: var(--bg-surface);
+  box-shadow: -8px 0 14px -4px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] .data-table thead th:last-child,
+[data-theme="dark"] .app-table tbody tr:hover td:last-child,
+[data-theme="dark"] .data-table tbody tr:hover td:last-child {
+  background: var(--bg-surface-alt);
+}
+
+/* 3. Settings Page — 2-Column Enterprise Vertical Left Sub-Navigation */
+.settings-workspace-shell {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.settings-workspace-shell > .settings-tab-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg, 14px);
+  position: sticky;
+  top: 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+.settings-workspace-shell > .settings-tab-bar .btn {
+  width: 100%;
+  justify-content: flex-start !important;
+  text-align: left;
+  padding: 10px 13px !important;
+  border-radius: 10px !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  border: 1px solid transparent !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-workspace-shell > .settings-tab-bar .btn-secondary {
+  background: transparent !important;
+  color: var(--text-main) !important;
+}
+
+.settings-workspace-shell > .settings-tab-bar .btn-secondary:hover {
+  background: var(--bg-surface-alt) !important;
+  border-color: var(--border-color) !important;
+}
+
+.settings-workspace-shell > .settings-tab-bar .btn-primary {
+  box-shadow: 0 2px 8px rgba(var(--primary-rgb, 79, 70, 229), 0.28);
+}
+
+.settings-workspace-shell > #settings-tab-body {
+  min-width: 0;
+}
+
+@media (max-width: 960px) {
+  .settings-workspace-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .settings-workspace-shell > .settings-tab-bar {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    position: static;
+    padding: 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .settings-workspace-shell > .settings-tab-bar .btn {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 8px 12px !important;
+  }
+}
+
+/* 4. Non-Blocking Bottom-Center Toast Container (never covers topbar controls) */
+#toast-container {
+  top: auto !important;
+  bottom: 20px !important;
+  right: auto !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  align-items: center !important;
+  max-width: min(92vw, 460px);
+  z-index: 2200 !important;
+}
+
+/* 5. Accessibility: Respect User Reduced-Motion Preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

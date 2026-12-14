@@ -279,7 +279,33 @@ check('Feature 7: TelegramAlertFormatter renders executive <blockquote>/<pre> re
   assert.ok(readyMsg.includes('ORDER READY FOR PICKUP') && readyMsg.includes('<blockquote>'), 'Pickup ready alert must use executive blockquote format');
 });
 
+// 11. V3.4 Enterprise UX/UI Maintenance (Zero Native Popups, SVG Sidebar Icons, Vertical Settings, Debounced Search)
+check('V3.4 UX/UI Maintenance: 0 native alert/confirm/prompt, SVG Sidebar icons, Settings vertical rail & debounced search', () => {
+  const { SidebarIconSet } = global.POS_FEATURES;
+  assert.ok(SidebarIconSet, 'SidebarIconSet missing from POS_FEATURES');
+  const posSvg = SidebarIconSet.get('pos');
+  assert.ok(posSvg.startsWith('<svg') && posSvg.includes('stroke="currentColor"'), 'SidebarIconSet must return crisp stroke SVG');
+
+  const lines = bundleSrc.split(/\r?\n/);
+  const nativeAlerts = lines.filter(l => !l.trim().startsWith('//') && /(?<![A-Za-z0-9_.$])alert\s*\(/.test(l) && !l.includes('static alert('));
+  const nativeConfirms = lines.filter(l => !l.trim().startsWith('//') && /(?<![A-Za-z0-9_.$])confirm\s*\(/.test(l) && !l.includes('static confirm('));
+  const nativePrompts = lines.filter(l => !l.trim().startsWith('//') && /(?<![A-Za-z0-9_.$])prompt\s*\(/.test(l) && !l.includes('static prompt('));
+  assert.strictEqual(nativeAlerts.length, 0, `Expected 0 native alert() calls, found ${nativeAlerts.length}`);
+  assert.strictEqual(nativeConfirms.length, 0, `Expected 0 native confirm() calls, found ${nativeConfirms.length}`);
+  assert.strictEqual(nativePrompts.length, 0, `Expected 0 native prompt() calls, found ${nativePrompts.length}`);
+
+  assert.ok(bundleSrc.includes('static notify(rawMessage'), 'UIModal.notify missing');
+  assert.ok(bundleSrc.includes('static alert({'), 'UIModal.alert missing');
+  assert.ok(bundleSrc.includes('POS_FEATURES.SidebarIconSet.get('), 'AppSidebar must use SVG SidebarIconSet');
+  assert.ok(bundleSrc.includes('_searchDebounceTimer'), 'POS search must be debounced');
+  assert.ok(bundleSrc.includes('settings-workspace-shell'), 'Settings vertical rail shell missing');
+
+  const proCss = fs.readFileSync(path.join(ROOT, 'css', 'pro-theme.css'), 'utf8');
+  assert.ok(proCss.includes('.settings-workspace-shell'), 'Vertical Settings CSS missing');
+  assert.ok(proCss.includes('prefers-reduced-motion: reduce'), 'Reduced motion CSS rule missing');
+});
+
 console.log(`\n=============================================================`);
-console.log(`  PRINT SHOP V3 SUITE: ${passed}/10 PASSED (0 FAILED)`);
+console.log(`  PRINT SHOP V3 SUITE: ${passed}/11 PASSED (0 FAILED)`);
 console.log(`=============================================================\n`);
 process.exit(0);

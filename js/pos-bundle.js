@@ -3193,13 +3193,47 @@
     }
   }
 
+  // =========================================================================
+  // FEATURE 8: Uniform Enterprise Lucide-Style 18px SVG Sidebar Icon Set
+  // Crisp monochrome vector icons (inherits currentColor in Light & Dark Mode)
+  // =========================================================================
+  class SidebarIconSet {
+    static _wrap(paths) {
+      return `<svg class="pos-svg-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+    }
+
+    static get(name) {
+      const icons = {
+        dashboard: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+        pos: '<circle cx="8" cy="21" r="1.5"/><circle cx="19" cy="21" r="1.5"/><path d="M2.5 3h2.2l2.3 11.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 1.9-1.5L22 7H6"/>',
+        production: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+        quotations: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/>',
+        customers: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        shift: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
+        inventory: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+        suppliers: '<rect x="1" y="3" width="15" height="13" rx="1.5"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>',
+        invoices: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/>',
+        debtors: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+        products: '<path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><circle cx="7" cy="7" r="1.25"/>',
+        categories: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+        reports: '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="3" y1="20" x2="21" y2="20"/>',
+        expenses: '<path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
+        adjustments: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+        settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+        logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>'
+      };
+      return this._wrap(icons[name] || icons.products);
+    }
+  }
+
   root.POS_FEATURES = {
     PrintShopBarcode,
     A4InvoiceRenderer,
     SuppliersService,
     ProductionAlertHelper,
     StaffAnalyticsService,
-    TelegramAlertFormatter
+    TelegramAlertFormatter,
+    SidebarIconSet
   };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = root.POS_FEATURES;
@@ -3207,6 +3241,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
+
+
 
 
 
@@ -6167,11 +6204,18 @@
       window.dispatchEvent(new CustomEvent('printpro:terminal-locked'));
     }
 
-    static logout(promptConfirm = false) {
+    static async logout(promptConfirm = false) {
       if (promptConfirm) {
         const isKh = i18n.getLanguage() === 'kh';
-        const msg = isKh ? 'តើអ្នកប្រាកដជាចង់ចាកចេញពីប្រព័ន្ធ POS មែនទេ?' : 'Are you sure you want to log out of the POS system?';
-        if (!confirm(msg)) return false;
+        const ok = await UIModal.confirm({
+          title: isKh ? 'ចាកចេញ / ចាក់សោ POS?' : 'Log Out / Lock POS?',
+          message: isKh ? 'តើអ្នកប្រាកដជាចង់ចាកចេញពីប្រព័ន្ធ POS មែនទេ?' : 'Are you sure you want to log out of the POS system?',
+          icon: '🔒',
+          confirmText: isKh ? 'ចាកចេញ' : 'Log Out',
+          cancelText: isKh ? 'បោះបង់' : 'Cancel',
+          danger: true
+        });
+        if (!ok) return false;
       }
       this.lockTerminal();
       return true;
@@ -9555,42 +9599,42 @@
         {
           titleKey: 'nav_overview',
           items: [
-            { id: 'dashboard', labelKey: 'menu_dashboard', icon: '📊', permission: 'dashboard' }
+            { id: 'dashboard', labelKey: 'menu_dashboard', icon: POS_FEATURES.SidebarIconSet.get('dashboard'), permission: 'dashboard' }
           ]
         },
         {
           titleKey: 'nav_operations',
           items: [
-            { id: 'pos', labelKey: 'menu_pos', icon: '🛒', permission: 'pos' },
-            { id: 'production', labelKey: 'menu_production', icon: '🛠️', permission: 'production', badge: activeJobsCount > 0 ? activeJobsCount : null },
-            { id: 'quotations', labelKey: 'menu_quotations', icon: '📄', permission: 'quotations', badge: activeQuotesCount > 0 ? activeQuotesCount : null },
-            { id: 'customers', labelKey: 'menu_customers', icon: '👥', permission: 'pos' },
-            { id: 'shift', labelKey: 'menu_shift', icon: '💵', permission: 'pos' },
-            { id: 'inventory', labelKey: 'menu_inventory', icon: '📦', permission: 'inventory', badge: lowStockCount > 0 ? lowStockCount : null },
-            { id: 'suppliers', labelKey: 'menu_suppliers', icon: '🚚', permission: 'inventory' },
-            { id: 'invoices', labelKey: 'menu_invoices', icon: '🧾', permission: 'invoices' },
-            { id: 'debtors', labelKey: 'menu_debtors', icon: '💰', permission: 'debtors', badge: debtorInvoicesCount > 0 ? debtorInvoicesCount : null }
+            { id: 'pos', labelKey: 'menu_pos', icon: POS_FEATURES.SidebarIconSet.get('pos'), permission: 'pos' },
+            { id: 'production', labelKey: 'menu_production', icon: POS_FEATURES.SidebarIconSet.get('production'), permission: 'production', badge: activeJobsCount > 0 ? activeJobsCount : null },
+            { id: 'quotations', labelKey: 'menu_quotations', icon: POS_FEATURES.SidebarIconSet.get('quotations'), permission: 'quotations', badge: activeQuotesCount > 0 ? activeQuotesCount : null },
+            { id: 'customers', labelKey: 'menu_customers', icon: POS_FEATURES.SidebarIconSet.get('customers'), permission: 'pos' },
+            { id: 'shift', labelKey: 'menu_shift', icon: POS_FEATURES.SidebarIconSet.get('shift'), permission: 'pos' },
+            { id: 'inventory', labelKey: 'menu_inventory', icon: POS_FEATURES.SidebarIconSet.get('inventory'), permission: 'inventory', badge: lowStockCount > 0 ? lowStockCount : null },
+            { id: 'suppliers', labelKey: 'menu_suppliers', icon: POS_FEATURES.SidebarIconSet.get('suppliers'), permission: 'inventory' },
+            { id: 'invoices', labelKey: 'menu_invoices', icon: POS_FEATURES.SidebarIconSet.get('invoices'), permission: 'invoices' },
+            { id: 'debtors', labelKey: 'menu_debtors', icon: POS_FEATURES.SidebarIconSet.get('debtors'), permission: 'debtors', badge: debtorInvoicesCount > 0 ? debtorInvoicesCount : null }
           ]
         },
         {
           titleKey: 'nav_catalog',
           items: [
-            { id: 'products', labelKey: 'menu_products', icon: '🏷️', permission: 'products' },
-            { id: 'categories', labelKey: 'menu_categories', icon: '📂', permission: 'categories' }
+            { id: 'products', labelKey: 'menu_products', icon: POS_FEATURES.SidebarIconSet.get('products'), permission: 'products' },
+            { id: 'categories', labelKey: 'menu_categories', icon: POS_FEATURES.SidebarIconSet.get('categories'), permission: 'categories' }
           ]
         },
         {
           titleKey: 'nav_finance',
           items: [
-            { id: 'reports', labelKey: 'menu_reports', icon: '📈', permission: 'reports' },
-            { id: 'expenses', labelKey: 'menu_expenses', icon: '💸', permission: 'expenses' },
-            { id: 'adjustments', labelKey: 'menu_adjustments', icon: '⚖️', permission: 'adjustments' }
+            { id: 'reports', labelKey: 'menu_reports', icon: POS_FEATURES.SidebarIconSet.get('reports'), permission: 'reports' },
+            { id: 'expenses', labelKey: 'menu_expenses', icon: POS_FEATURES.SidebarIconSet.get('expenses'), permission: 'expenses' },
+            { id: 'adjustments', labelKey: 'menu_adjustments', icon: POS_FEATURES.SidebarIconSet.get('adjustments'), permission: 'adjustments' }
           ]
         },
         {
           titleKey: 'nav_system',
           items: [
-            { id: 'settings', labelKey: 'menu_settings', icon: '⚙️', permission: 'settings' }
+            { id: 'settings', labelKey: 'menu_settings', icon: POS_FEATURES.SidebarIconSet.get('settings'), permission: 'settings' }
           ]
         }
       ];
@@ -9650,7 +9694,7 @@
         </nav>
         <div class="sidebar-footer">
           <button type="button" class="sidebar-logout-btn" id="btn-sidebar-logout" title="${i18n.t('btn_logout')}">
-            <span class="sidebar-logout-icon">🚪</span>
+            <span class="sidebar-logout-icon">${POS_FEATURES.SidebarIconSet.get('logout')}</span>
             <span>${i18n.t('btn_logout')} / Lock</span>
           </button>
           <div class="sidebar-footer-row">
@@ -10154,6 +10198,75 @@
   // CUSTOM PROMPTS, CONFIRMATIONS & DYNAMIC FORM MODAL ENGINE (Replaces prompt/confirm)
   // ------------------------------------------------------------------------
   class UIModal {
+    static alert({ title = 'Notice', message = '', icon = 'ℹ️', okText = 'OK' } = {}) {
+      return new Promise((resolve) => {
+        if (typeof document === 'undefined' || !document.body) { resolve(true); return; }
+        const prev = document.getElementById('ui-modal-overlay');
+        if (prev) prev.remove();
+        const overlay = document.createElement('div');
+        overlay.id = 'ui-modal-overlay';
+        overlay.className = 'modal-overlay active';
+        overlay.style.zIndex = '2050';
+        overlay.innerHTML = `
+          <div class="ui-modal-dialog" role="alertdialog" aria-modal="true">
+            <div class="ui-modal-header">
+              <div class="ui-modal-icon-badge">${icon}</div>
+              <div class="ui-modal-title-wrap">
+                <div class="ui-modal-title">${SecurityUtil.escapeHtml(title)}</div>
+              </div>
+              <button type="button" class="modal-close-btn" id="uim-close">✕</button>
+            </div>
+            <div class="ui-modal-body">
+              <div class="ui-modal-message">${SecurityUtil.escapeHtml(String(message || ''))}</div>
+            </div>
+            <div class="ui-modal-footer">
+              <button type="button" class="btn btn-primary font-bold" id="uim-ok">${SecurityUtil.escapeHtml(okText)}</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+        const done = () => { overlay.remove(); resolve(true); };
+        const closeBtn = overlay.querySelector('#uim-close');
+        const okBtn = overlay.querySelector('#uim-ok');
+        if (closeBtn) closeBtn.onclick = done;
+        if (okBtn) {
+          okBtn.onclick = done;
+          if (okBtn.focus) setTimeout(() => okBtn.focus(), 20);
+        }
+        overlay.onclick = (e) => { if (e.target === overlay) done(); };
+      });
+    }
+
+    static notify(rawMessage, options = {}) {
+      const msg = String(rawMessage === undefined || rawMessage === null ? '' : rawMessage).trim();
+      if (!msg) return;
+      const lower = msg.toLowerCase();
+      let type = options.type || 'info';
+      let icon = 'ℹ️';
+      let title = 'POS Notice';
+      if (type === 'info') {
+        if (/✓|✅|ជោគជ័យ|copied|saved|restored|sent|added|created|updated|connected|success|removed|cancelled|reset/.test(lower)) {
+          type = 'success';
+          icon = '✅';
+          title = 'Success';
+        } else if (/❌|error|failed|denied|invalid|cannot|blocked|មិនអាច|បរាជ័យ|unauthorized/.test(lower)) {
+          type = 'error';
+          icon = '❌';
+          title = 'Action Blocked';
+        } else if (/⚠️|warning|សូម|missing|required|empty|insufficient|must|please|not configured/.test(lower)) {
+          type = 'warning';
+          icon = '⚠️';
+          title = 'Attention';
+        }
+      }
+      const lineCount = msg.split('\n').length;
+      if (!options.forceModal && lineCount <= 2 && msg.length <= 180 && typeof app !== 'undefined' && app && typeof app.showToast === 'function') {
+        app.showToast(msg, type);
+        return;
+      }
+      return this.alert({ title: options.title || title, message: msg, icon });
+    }
+
     static confirm({ title = 'Confirm Action', message = '', icon = '⚠️', confirmText = 'Confirm', cancelText = 'Cancel', danger = false } = {}) {
       return new Promise((resolve) => {
         const prev = document.getElementById('ui-modal-overlay');
@@ -10738,7 +10851,7 @@
                 detail: { errors: result.errors }
               }));
             } else if (result.reason === 'CART_EMPTY') {
-              alert(i18n.t('val_cart_empty'));
+              UIModal.notify(i18n.t('val_cart_empty'));
             }
             return;
           }
@@ -10986,7 +11099,7 @@
             if (app) app.showToast('✅ Register Shift opened successfully!', 'success');
             this.render();
           } else {
-            alert(res.message);
+            UIModal.notify(res.message);
           }
         };
       }
@@ -11144,7 +11257,7 @@
             if (app) app.showToast('✅ Shift closed successfully! Z-Report printed.', 'success');
             this.close();
           } else {
-            alert(res.message);
+            UIModal.notify(res.message);
           }
         };
       }
@@ -11617,7 +11730,7 @@
           if (res.success) {
             if (app) app.showToast('⚡ Receipt printed via ESC/POS direct!', 'success');
           } else {
-            alert('Direct print error: ' + res.message);
+            UIModal.notify('Direct print error: ' + res.message);
           }
         };
       }
@@ -11628,7 +11741,7 @@
           if (!this.currentInvoice) return;
           const s = store.settings || {};
           if (!s.telegram_bot_token || !s.telegram_chat_id) {
-            alert('Telegram Bot Token or Chat ID is not configured in Settings.');
+            UIModal.notify('Telegram Bot Token or Chat ID is not configured in Settings.');
             return;
           }
           tgKhBtn.disabled = true;
@@ -11640,10 +11753,10 @@
             if (typeof app !== 'undefined' && app.showToast) {
               app.showToast('✓ បានផ្ញើសារដំណឹងទៅ Telegram ជាភាសាខ្មែរ!', 'success');
             } else {
-              alert('✓ បានផ្ញើសារដំណឹងទៅ Telegram ជាភាសាខ្មែរ!');
+              UIModal.notify('✓ បានផ្ញើសារដំណឹងទៅ Telegram ជាភាសាខ្មែរ!');
             }
           } else {
-            alert('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
+            UIModal.notify('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
           }
         };
       }
@@ -11654,7 +11767,7 @@
           if (!this.currentInvoice) return;
           const s = store.settings || {};
           if (!s.telegram_bot_token || !s.telegram_chat_id) {
-            alert('Telegram Bot Token or Chat ID is not configured in Settings.');
+            UIModal.notify('Telegram Bot Token or Chat ID is not configured in Settings.');
             return;
           }
           tgEnBtn.disabled = true;
@@ -11666,10 +11779,10 @@
             if (typeof app !== 'undefined' && app.showToast) {
               app.showToast('✓ Telegram alert sent in English!', 'success');
             } else {
-              alert('✓ Telegram alert sent in English!');
+              UIModal.notify('✓ Telegram alert sent in English!');
             }
           } else {
-            alert('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
+            UIModal.notify('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
           }
         };
       }
@@ -11826,7 +11939,7 @@
         this.close();
       } else {
         setTimeout(() => {
-          alert(res.message);
+          UIModal.notify(res.message);
           this.enteredPin = '';
           this.render();
         }, 100);
@@ -12452,7 +12565,7 @@
         const points = parseInt(overlay.querySelector('#cust-modal-points').value, 10) || 0;
 
         if (!name || !phone) {
-          alert('Please enter both customer name and phone number.');
+          UIModal.notify('Please enter both customer name and phone number.');
           return;
         }
 
@@ -13140,7 +13253,12 @@
         searchInput.oninput = (e) => {
           this.searchQuery = e.target.value;
           if (searchClear) searchClear.style.display = this.searchQuery ? 'flex' : 'none';
-          this.renderCatalog();
+          if (this._searchDebounceTimer) clearTimeout(this._searchDebounceTimer);
+          if (!this.searchQuery) {
+            this.renderCatalog();
+          } else {
+            this._searchDebounceTimer = setTimeout(() => this.renderCatalog(), 120);
+          }
         };
       }
 
@@ -13514,7 +13632,7 @@
           const valResult = store.validateCartBeforeSale();
           if (!valResult.valid) {
             if (valResult.reason === 'CART_EMPTY') {
-              alert(i18n.t('val_cart_empty'));
+              UIModal.notify(i18n.t('val_cart_empty'));
             } else if (valResult.reason === 'INSUFFICIENT_STOCK') {
               window.dispatchEvent(new CustomEvent('printpro:show-stock-error', {
                 detail: { errors: valResult.errors }
@@ -14324,9 +14442,16 @@
       });
 
       this.container.querySelectorAll('[data-delete-mat-id]').forEach(btn => {
-        btn.onclick = () => {
+        btn.onclick = async () => {
           const id = btn.getAttribute('data-delete-mat-id');
-          if (confirm('Are you sure you want to permanently delete this inventory material?')) {
+          const ok = await UIModal.confirm({
+            title: 'Delete Inventory Material?',
+            message: 'Are you sure you want to permanently delete this inventory material?',
+            icon: '🗑️',
+            confirmText: 'Delete',
+            danger: true
+          });
+          if (ok) {
             store.deleteMaterial(id);
             this.render();
           }
@@ -14440,7 +14565,7 @@
         const reason = reasonInput.value.trim() || (isStockIn ? 'Manual stock receipt' : 'Manual stock deduction');
 
         if (qtyVal <= 0) {
-          alert('Please enter a valid quantity greater than zero');
+          UIModal.notify('Please enter a valid quantity greater than zero');
           return;
         }
 
@@ -14536,7 +14661,7 @@
         const nameEn = dialog.querySelector('#mat-name-en').value.trim();
         const nameKh = dialog.querySelector('#mat-name-kh').value.trim();
         if (!nameEn && !nameKh) {
-          alert('Please enter at least Khmer or English name');
+          UIModal.notify('Please enter at least Khmer or English name');
           return;
         }
 
@@ -14994,7 +15119,7 @@
         detailTgKh.onclick = async () => {
           const s = store.settings || {};
           if (!s.telegram_bot_token || !s.telegram_chat_id) {
-            alert('Telegram Bot Token or Chat ID is not configured in Settings.');
+            UIModal.notify('Telegram Bot Token or Chat ID is not configured in Settings.');
             return;
           }
           detailTgKh.disabled = true;
@@ -15006,10 +15131,10 @@
             if (typeof app !== 'undefined' && app.showToast) {
               app.showToast('✓ បានផ្ញើសារដំណឹងទៅ Telegram ជាភាសាខ្មែរ!', 'success');
             } else {
-              alert('✓ បានផ្ញើសារដំណឹងទៅ Telegram ជាភាសាខ្មែរ!');
+              UIModal.notify('✓ បានផ្ញើសារដំណឹងទៅ Telegram ជាភាសាខ្មែរ!');
             }
           } else {
-            alert('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
+            UIModal.notify('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
           }
         };
       }
@@ -15019,7 +15144,7 @@
         detailTgEn.onclick = async () => {
           const s = store.settings || {};
           if (!s.telegram_bot_token || !s.telegram_chat_id) {
-            alert('Telegram Bot Token or Chat ID is not configured in Settings.');
+            UIModal.notify('Telegram Bot Token or Chat ID is not configured in Settings.');
             return;
           }
           detailTgEn.disabled = true;
@@ -15031,10 +15156,10 @@
             if (typeof app !== 'undefined' && app.showToast) {
               app.showToast('✓ Telegram alert sent in English!', 'success');
             } else {
-              alert('✓ Telegram alert sent in English!');
+              UIModal.notify('✓ Telegram alert sent in English!');
             }
           } else {
-            alert('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
+            UIModal.notify('Telegram Error: ' + ((res && res.message) || 'Failed to send'));
           }
         };
       }
@@ -15061,15 +15186,22 @@
           const isKh = (typeof i18n !== 'undefined' && i18n.getLanguage) ? i18n.getLanguage() === 'kh' : true;
           const auth = await AuthService.promptAdminPin(isKh ? ('មោឃៈវិក្កយបត្រ (Void #' + invoice.id + ')') : ('Void Invoice #' + invoice.id));
           if (!auth.success) return;
-          const reason = prompt(isKh ? 'សូមបញ្ជាក់មូលហេតុនៃការមោឃៈវិក្កយបត្រ:' : 'Please enter the reason for voiding this invoice:');
+          const reason = await UIModal.prompt({
+            title: isKh ? 'មោឃៈវិក្កយបត្រ (Void Invoice)' : 'Void Invoice',
+            message: isKh ? 'សូមបញ្ជាក់មូលហេតុនៃការមោឃៈវិក្កយបត្រ:' : 'Please enter the reason for voiding this invoice:',
+            icon: '🚫',
+            label: isKh ? 'មូលហេតុ (Reason)' : 'Void Reason',
+            placeholder: isKh ? 'ឧ. អតិថិជនប្តូរចិត្ត / ចុចខុស' : 'e.g. Customer cancelled / wrong entry',
+            confirmText: isKh ? 'មោឃៈវិក្កយបត្រ' : 'Void Invoice'
+          });
           if (reason && reason.trim()) {
             const res = store.voidInvoice(invoice.id, reason.trim() + ' [Approved by: ' + auth.user.name + ']');
             if (res.success) {
-              alert('Invoice has been cancelled and linked stock restocked. Updated in Google Sheets.');
+              UIModal.notify('Invoice has been cancelled and linked stock restocked. Updated in Google Sheets.');
               close();
               this.render();
             } else {
-              alert('Error voiding invoice: ' + res.reason);
+              UIModal.notify('Error voiding invoice: ' + res.reason);
             }
           }
         };
@@ -15077,12 +15209,27 @@
 
       const delBtn = dialog.querySelector('#btn-delete-invoice');
       if (delBtn) {
-        delBtn.onclick = () => {
-          const reason = prompt('Permanently delete invoice? Enter audit reason:') || 'Administrative purge';
-          if (confirm(`Are you sure you want to permanently delete Invoice #${invoice.id}?\nIt will be completely removed from POS and Google Sheets, including its line items and payment records.`)) {
-            const res = store.deleteInvoice(invoice.id, reason);
+        delBtn.onclick = async () => {
+          const reason = await UIModal.prompt({
+            title: `Delete Invoice #${invoice.id}`,
+            message: 'Enter an audit reason before permanently removing this invoice from POS and Google Sheets.',
+            icon: '🗑️',
+            label: 'Audit Reason',
+            defaultValue: 'Administrative purge',
+            confirmText: 'Continue'
+          });
+          if (reason === null) return;
+          const ok = await UIModal.confirm({
+            title: `Permanently Delete #${invoice.id}?`,
+            message: `Invoice #${invoice.id}, its line items, and payment records will be permanently removed from POS and Google Sheets.`,
+            icon: '⚠️',
+            confirmText: 'Delete Permanently',
+            danger: true
+          });
+          if (ok) {
+            const res = store.deleteInvoice(invoice.id, reason.trim() || 'Administrative purge');
             if (res.success) {
-              alert(`Invoice #${invoice.id} has been completely removed from POS and Google Sheets.`);
+              UIModal.notify(`Invoice #${invoice.id} has been completely removed from POS and Google Sheets.`, { type: 'success' });
               close();
               this.render();
             }
@@ -15228,12 +15375,12 @@
             if (navigator.clipboard) {
               await navigator.clipboard.writeText(reminderText);
               if (typeof app !== 'undefined' && app.showToast) app.showToast('📋 Reminder message copied to clipboard!', 'success');
-              else alert('Copied to clipboard!');
+              else UIModal.notify('Copied to clipboard!');
             } else {
-              prompt('Copy this reminder:', reminderText);
+              await UIModal.prompt({ title: 'Copy Debt Reminder', message: 'Copy the message below to send to your customer:', icon: '📋', label: 'Reminder Text', defaultValue: reminderText, confirmText: 'Done' });
             }
           } catch (e) {
-            prompt('Copy this reminder:', reminderText);
+            await UIModal.prompt({ title: 'Copy Debt Reminder', message: 'Copy the message below to send to your customer:', icon: '📋', label: 'Reminder Text', defaultValue: reminderText, confirmText: 'Done' });
           }
         };
       }
@@ -15561,17 +15708,17 @@
         const notes = dialog.querySelector('#settle-notes-input').value.trim();
 
         if (amt <= 0) {
-          alert('Please enter a payment amount greater than zero');
+          UIModal.notify('Please enter a payment amount greater than zero');
           return;
         }
 
         const res = store.recordPayment(invoice.id, amt, method, notes);
         if (res.success) {
-          alert('Settlement payment recorded successfully.');
+          UIModal.notify('Settlement payment recorded successfully.');
           close();
           this.render();
         } else {
-          alert('Error recording payment: ' + res.reason);
+          UIModal.notify('Error recording payment: ' + res.reason);
         }
       };
     }
@@ -15858,9 +16005,16 @@
       });
 
       this.container.querySelectorAll('[data-archive-pid]').forEach(btn => {
-        btn.onclick = () => {
+        btn.onclick = async () => {
           const id = btn.getAttribute('data-archive-pid');
-          if (confirm(i18n.t('val_confirm_delete') + '\n(This will completely remove the product from POS and Google Sheets)')) {
+          const ok = await UIModal.confirm({
+            title: 'Delete Product?',
+            message: i18n.t('val_confirm_delete') + '\n(This will completely remove the product from POS and Google Sheets)',
+            icon: '🗑️',
+            confirmText: 'Delete',
+            danger: true
+          });
+          if (ok) {
             store.deleteProduct(id, true);
             this.render();
           }
@@ -15994,14 +16148,14 @@
 
           if (mode === 'ADD') {
             if (qty <= 0) {
-              alert('Please enter a quantity greater than zero');
+              UIModal.notify('Please enter a quantity greater than zero');
               return;
             }
             store.adjustMaterialStock(mat.id, qty, notes, 'STOCK_IN');
           } else {
             // SET exact
             if (qty < 0) {
-              alert('Quantity cannot be negative');
+              UIModal.notify('Quantity cannot be negative');
               return;
             }
             const diff = qty - mat.current_stock;
@@ -16367,7 +16521,7 @@
         const nameKh = dialog.querySelector('#pe-name-kh').value.trim();
         const nameEn = dialog.querySelector('#pe-name-en').value.trim();
         if (!nameKh && !nameEn) {
-          alert('Please enter at least Khmer or English product name');
+          UIModal.notify('Please enter at least Khmer or English product name');
           return;
         }
 
@@ -16542,14 +16696,20 @@
       });
 
       this.container.querySelectorAll('[data-delete-cat]').forEach(btn => {
-        btn.onclick = () => {
+        btn.onclick = async () => {
           const id = btn.getAttribute('data-delete-cat');
           const count = store.products.filter(p => p.category_id === id && p.is_active).length;
           const msg = count > 0 
             ? `This category contains ${count} active products.\nAre you sure you want to permanently delete this category? It will be completely removed from POS and Google Sheets.`
             : 'Are you sure you want to permanently delete this category? It will be completely removed from POS and Google Sheets.';
-          
-          if (confirm(msg)) {
+          const ok = await UIModal.confirm({
+            title: 'Delete Category?',
+            message: msg,
+            icon: '🗑️',
+            confirmText: 'Delete Category',
+            danger: true
+          });
+          if (ok) {
             store.deleteCategory(id);
             this.render();
           }
@@ -16605,7 +16765,7 @@
         const nameKh = dialog.querySelector('#cat-kh').value.trim();
         const nameEn = dialog.querySelector('#cat-en').value.trim();
         if (!nameKh && !nameEn) {
-          alert('Please enter at least Khmer or English category name');
+          UIModal.notify('Please enter at least Khmer or English category name');
           return;
         }
 
@@ -17107,7 +17267,7 @@
             const startVal = sInput.value;
             const endVal = eInput.value;
             if (startVal > endVal) {
-              alert('Start date cannot be after end date.');
+              UIModal.notify('Start date cannot be after end date.');
               return;
             }
             this.customStartDate = startVal;
@@ -17330,7 +17490,7 @@
       dialog.querySelector('#btn-save-adjdlg').onclick = () => {
         const reason = dialog.querySelector('#adj-reason').value.trim();
         if (!reason) {
-          alert('Mandatory audit reason is required for any adjustment.');
+          UIModal.notify('Mandatory audit reason is required for any adjustment.');
           return;
         }
 
@@ -17340,7 +17500,7 @@
 
         const newQty = parseFloat(afterInput.value);
         if (isNaN(newQty) || newQty < 0) {
-          alert('Please enter a valid stock quantity.');
+          UIModal.notify('Please enter a valid stock quantity.');
           return;
         }
 
@@ -17400,6 +17560,7 @@
             <p class="text-muted" style="font-size: 13px;">Manage shop identity, currency exchange rates, staff PIN credentials, and cloud backups</p>
           </div>
 
+          <div class="settings-workspace-shell">
           <div class="settings-tab-bar">
             ${canSettings ? `
               <button class="btn ${this.activeTab === 'shop' ? 'btn-primary' : 'btn-secondary'}" data-set-tab="shop">
@@ -17442,6 +17603,7 @@
 
           <div id="settings-tab-body">
             ${this.renderActiveTabContent(isSuperAdmin)}
+          </div>
           </div>
         </div>
       `;
@@ -18544,7 +18706,7 @@
             if (!file) return;
 
             if (file.size > 2 * 1024 * 1024) {
-              alert('Image file is too large! Please choose an image under 2MB.');
+              UIModal.notify('Image file is too large! Please choose an image under 2MB.');
               fileInput.value = '';
               return;
             }
@@ -18601,7 +18763,7 @@
               if (badgeEl) badgeEl.outerHTML = logoHtml;
             }
 
-            alert(i18n.t('val_success_saved'));
+            UIModal.notify(i18n.t('val_success_saved'));
           };
         }
       }
@@ -18751,7 +18913,7 @@
               khqr_image_data: khqrImgEl ? khqrImgEl.value : ''
             });
 
-            alert(i18n.t('val_success_saved'));
+            UIModal.notify(i18n.t('val_success_saved'));
             this.render();
           };
         }
@@ -18778,13 +18940,20 @@
         });
 
         this.container.querySelectorAll('[data-deactivate-uid]').forEach(btn => {
-          btn.onclick = () => {
+          btn.onclick = async () => {
             const uid = btn.getAttribute('data-deactivate-uid');
             if (AuthService.isLastSuperAdmin(uid)) {
-              alert(i18n.t('val_cannot_delete_last_super_admin'));
+              UIModal.notify(i18n.t('val_cannot_delete_last_super_admin'), { type: 'error' });
               return;
             }
-            if (confirm('Deactivate this staff account?')) {
+            const ok = await UIModal.confirm({
+              title: 'Deactivate Staff Account?',
+              message: 'This staff member will no longer be able to sign in until reactivated.',
+              icon: '👤',
+              confirmText: 'Deactivate',
+              danger: true
+            });
+            if (ok) {
               store.deleteUser(uid);
               this.render();
             }
@@ -18803,20 +18972,27 @@
         });
 
         this.container.querySelectorAll('[data-delete-uid]').forEach(btn => {
-          btn.onclick = () => {
+          btn.onclick = async () => {
             const uid = btn.getAttribute('data-delete-uid');
             if (AuthService.isLastSuperAdmin(uid)) {
-              alert(i18n.t('val_cannot_delete_last_super_admin'));
+              UIModal.notify(i18n.t('val_cannot_delete_last_super_admin'), { type: 'error' });
               return;
             }
             const user = store.users.find(u => u.id === uid);
             const username = user ? user.username : uid;
-            if (confirm(`Are you sure you want to permanently delete staff account "${username}"?\nThis user will be completely removed from POS and Google Sheets.`)) {
+            const ok = await UIModal.confirm({
+              title: `Delete Staff "${username}"?`,
+              message: `Are you sure you want to permanently delete staff account "${username}"?\nThis user will be completely removed from POS and Google Sheets.`,
+              icon: '🗑️',
+              confirmText: 'Delete Permanently',
+              danger: true
+            });
+            if (ok) {
               const res = store.deleteUser(uid, true);
               if (res.success) {
                 this.render();
               } else {
-                alert('Failed to delete user: ' + res.reason);
+                UIModal.notify('Failed to delete user: ' + res.reason, { type: 'error' });
               }
             }
           };
@@ -18846,12 +19022,19 @@
             }));
             this.render();
           } else {
-            alert('Failed to save permissions: ' + (res.reason || 'Unauthorized'));
+            UIModal.notify('Failed to save permissions: ' + (res.reason || 'Unauthorized'));
           }
         };
 
-        const handleResetMatrix = () => {
-          if (confirm(i18n.t('matrix_reset_confirm'))) {
+        const handleResetMatrix = async () => {
+          const ok = await UIModal.confirm({
+            title: 'Reset Role Permissions?',
+            message: i18n.t('matrix_reset_confirm'),
+            icon: '🛡️',
+            confirmText: 'Reset Defaults',
+            danger: true
+          });
+          if (ok) {
             const res = store.resetRolePermissionsToDefault();
             if (res.success) {
               window.dispatchEvent(new CustomEvent('printpro:notify', {
@@ -18881,7 +19064,7 @@
             store.updateSettings({ auto_lock_inactivity: timeout });
             AuthService.initInactivityWatcher();
             SecurityAuditLog.logEvent('SETTINGS_CHANGED', 'INFO', `Inactivity auto-lock timeout updated to: ${timeout}`);
-            alert(i18n.t('val_success_saved'));
+            UIModal.notify(i18n.t('val_success_saved'));
           };
         }
 
@@ -18901,8 +19084,15 @@
 
         const btnClear = this.container.querySelector('#btn-clear-security-log');
         if (btnClear && isSuperAdmin) {
-          btnClear.onclick = () => {
-            if (confirm('Are you sure you want to clear all security audit logs? This action will be recorded in the security log.')) {
+          btnClear.onclick = async () => {
+            const ok = await UIModal.confirm({
+              title: 'Clear Security Audit Logs?',
+              message: 'Are you sure you want to clear all security audit logs? This action will itself be recorded in the security log.',
+              icon: '🛡️',
+              confirmText: 'Clear Logs',
+              danger: true
+            });
+            if (ok) {
               SecurityAuditLog.clearLogs();
               this.render();
             }
@@ -18936,14 +19126,14 @@
               if (typeof app !== 'undefined' && app.showToast) {
                 app.showToast(isKh ? '✅ Google Sheets Web App URL និងកូដសម្ងាត់ត្រូវបានរក្សាទុកជោគជ័យ!' : '✅ Google Sheets Web App URL & Token saved successfully!', 'success');
               } else {
-                alert(isKh ? '✓ បានរក្សាទុកការកំណត់ Google Sheets ដោយជោគជ័យ!' : 'Google Sheets settings saved successfully!');
+                UIModal.notify(isKh ? '✓ បានរក្សាទុកការកំណត់ Google Sheets ដោយជោគជ័យ!' : 'Google Sheets settings saved successfully!');
               }
               if (gasUrl) {
                 store.sheetsRepo.setUrl(gasUrl);
                 store.triggerAutoSync();
               }
             } else {
-              alert('⚠️ Failed to save settings: Please make sure you are logged in as Admin or Super Admin.');
+              UIModal.notify('⚠️ Failed to save settings: Please make sure you are logged in as Admin or Super Admin.');
             }
             this.render();
           };
@@ -18966,12 +19156,12 @@
           btnTest.onclick = async () => {
             const url = this.container.querySelector('#set-gas-url-input').value.trim();
             if (!url) {
-              alert('Please enter a Google Apps Script URL first');
+              UIModal.notify('Please enter a Google Apps Script URL first');
               return;
             }
             store.sheetsRepo.setUrl(url);
             const res = await store.sheetsRepo.testConnection();
-            alert(res.success ? '✓ Google Sheets API Connection Successful!' : `Connection Failed: ${res.message}`);
+            UIModal.notify(res.success ? '✓ Google Sheets API Connection Successful!' : `Connection Failed: ${res.message}`);
           };
         }
 
@@ -18998,7 +19188,7 @@
                   </div>
                 `;
               }
-              alert('✓ Google Sheets Database has been completely synchronized! All deleted items removed and latest modifications updated.');
+              UIModal.notify('✓ Google Sheets Database has been completely synchronized! All deleted items removed and latest modifications updated.');
               this.render();
             } else {
               if (feedback) {
@@ -19008,7 +19198,7 @@
                   </div>
                 `;
               }
-              alert(`Sync Failed: ${res.message}`);
+              UIModal.notify(`Sync Failed: ${res.message}`);
             }
           };
         }
@@ -19035,7 +19225,7 @@
         if (fileInput) {
           fileInput.onchange = (e) => {
             if (!AuthService.isSuperAdmin()) {
-              alert('Unauthorized: Only Super Admin can restore database dumps.');
+              UIModal.notify('Unauthorized: Only Super Admin can restore database dumps.');
               return;
             }
             const file = e.target.files[0];
@@ -19047,13 +19237,13 @@
                 const res = repo.importAll(dump);
                 if (res && res.success) {
                   store.loadState();
-                  alert(i18n.getLanguage() === 'kh' ? 'ទិន្នន័យត្រូវបានស្ដារដោយជោគជ័យ!' : 'System data restored successfully!');
+                  UIModal.notify(i18n.getLanguage() === 'kh' ? 'ទិន្នន័យត្រូវបានស្ដារដោយជោគជ័យ!' : 'System data restored successfully!');
                   window.location.reload();
                 } else {
-                  alert((res && res.message) || 'Invalid backup file format');
+                  UIModal.notify((res && res.message) || 'Invalid backup file format');
                 }
               } catch (err) {
-                alert('Error reading JSON backup: ' + err.message);
+                UIModal.notify('Error reading JSON backup: ' + err.message);
               }
             };
             reader.readAsText(file);
@@ -19062,11 +19252,18 @@
 
         const btnReset = this.container.querySelector('#btn-factory-reset');
         if (btnReset) {
-          btnReset.onclick = () => {
-            if (confirm(i18n.t('val_confirm_reset'))) {
+          btnReset.onclick = async () => {
+            const ok = await UIModal.confirm({
+              title: 'Factory Reset POS System?',
+              message: i18n.t('val_confirm_reset'),
+              icon: '⚠️',
+              confirmText: 'Factory Reset',
+              danger: true
+            });
+            if (ok) {
               repo.factoryReset();
               store.loadState();
-              alert('System has been reset to factory defaults.');
+              await UIModal.alert({ title: 'Factory Reset Complete', message: 'System has been reset to factory defaults.', icon: '✅', okText: 'Reload POS' });
               window.location.reload();
             }
           };
@@ -19141,10 +19338,10 @@
               if (typeof app !== 'undefined' && app.showToast) {
                 app.showToast(isKh ? '✅ Telegram Bot Token និង Chat ID ត្រូវបានរក្សាទុកជោគជ័យ!' : '✅ Telegram Bot Token & Chat ID saved successfully!', 'success');
               } else {
-                alert(isKh ? '✓ បានរក្សាទុក Telegram Settings ដោយជោគជ័យ!' : 'Telegram settings saved successfully!');
+                UIModal.notify(isKh ? '✓ បានរក្សាទុក Telegram Settings ដោយជោគជ័យ!' : 'Telegram settings saved successfully!');
               }
             } else {
-              alert('⚠️ Failed to save settings: Please make sure you are logged in as Admin or Super Admin.');
+              UIModal.notify('⚠️ Failed to save settings: Please make sure you are logged in as Admin or Super Admin.');
             }
             this.render();
           };
@@ -19155,7 +19352,7 @@
           const chatId = this.container.querySelector('#set-tg-chat-id').value.trim();
 
           if (!token || !chatId) {
-            alert('Please enter both Telegram Bot Token and Chat ID to test.');
+            UIModal.notify('Please enter both Telegram Bot Token and Chat ID to test.');
             return;
           }
 
@@ -19176,7 +19373,7 @@
                 </div>
               `;
             }
-            alert(`✓ Telegram Test Alert (${label}) sent successfully! Check your Telegram group.`);
+            UIModal.notify(`✓ Telegram Test Alert (${label}) sent successfully! Check your Telegram group.`);
           } else {
             if (feedback) {
               feedback.innerHTML = `
@@ -19185,7 +19382,7 @@
                 </div>
               `;
             }
-            alert(`Telegram Alert Failed: ${res.message}`);
+            UIModal.notify(`Telegram Alert Failed: ${res.message}`);
           }
         };
 
@@ -19290,17 +19487,17 @@
         const active = dialog.querySelector('#um-active').checked;
 
         if (!name || !username) {
-          alert('Please enter both name and username');
+          UIModal.notify('Please enter both name and username');
           return;
         }
 
         if (isNew && (!pin || pin.length < 4)) {
-          alert(i18n.t('val_pin_length'));
+          UIModal.notify(i18n.t('val_pin_length'));
           return;
         }
 
         if (pin !== '' && pin !== pinConfirm) {
-          alert(i18n.t('val_pin_mismatch'));
+          UIModal.notify(i18n.t('val_pin_mismatch'));
           return;
         }
 
@@ -19317,9 +19514,9 @@
         const res = await store.saveUser(userData);
         if (!res.success) {
           if (res.reason === 'CANNOT_REMOVE_LAST_SUPER_ADMIN') {
-            alert(i18n.t('val_cannot_delete_last_super_admin'));
+            UIModal.notify(i18n.t('val_cannot_delete_last_super_admin'));
           } else {
-            alert('Failed to save user: ' + res.reason);
+            UIModal.notify('Failed to save user: ' + res.reason);
           }
           return;
         }
@@ -19547,7 +19744,7 @@
         if (saveBtn) {
           saveBtn.onclick = async () => {
             if (isDemotingLastAdmin) {
-              alert(i18n.t('val_cannot_demote_last_super_admin'));
+              UIModal.notify(i18n.t('val_cannot_demote_last_super_admin'));
               return;
             }
 
@@ -19556,16 +19753,16 @@
 
             const res = await store.updateUserRole(user.id, selectedRole);
             if (res.success) {
-              alert(i18n.t('val_role_changed_success'));
+              UIModal.notify(i18n.t('val_role_changed_success'));
               dialog.remove();
               this.render();
             } else {
               saveBtn.disabled = false;
               saveBtn.innerHTML = '💾 Save Role';
               if (res.reason === 'CANNOT_REMOVE_LAST_SUPER_ADMIN') {
-                alert(i18n.t('val_cannot_demote_last_super_admin'));
+                UIModal.notify(i18n.t('val_cannot_demote_last_super_admin'));
               } else {
-                alert('Failed to update role: ' + (res.reason || 'Unknown error'));
+                UIModal.notify('Failed to update role: ' + (res.reason || 'Unknown error'));
               }
             }
           };
@@ -19795,7 +19992,7 @@
           if (s.telegram_bot_token && s.telegram_chat_id) {
             const tgFmt = (typeof globalThis !== 'undefined' && globalThis.POS_FEATURES && globalThis.POS_FEATURES.TelegramAlertFormatter); const tgReadyHtml = tgFmt ? tgFmt.formatPickupReadyAlert(inv, s) : `<b>✅ JOB READY FOR PICKUP</b>\nInv: #${inv.id}`; await store.sendTelegramPayload(s.telegram_bot_token, s.telegram_chat_id, tgReadyHtml).catch(() => {});
           }
-          alert('Copied pickup message to clipboard!' + (s.telegram_bot_token ? ' (And notified Telegram!)' : ''));
+          UIModal.notify('Copied pickup message to clipboard!' + (s.telegram_bot_token ? ' (And notified Telegram!)' : ''));
         };
       });
     }
@@ -20105,7 +20302,7 @@
           notes: overlay.querySelector('#exp-notes-input').value
         });
         if (!res.success) {
-          alert(res.message || 'Invalid expense');
+          UIModal.notify(res.message || 'Invalid expense');
           return;
         }
         close();
@@ -21043,7 +21240,7 @@
           passwordInput.focus();
         }
         document.querySelectorAll('.login-unlock-btn').forEach(b => b.disabled = false);
-        alert(i18n.getLanguage() === 'kh' 
+        UIModal.notify(i18n.getLanguage() === 'kh' 
           ? '✅ លេខសម្ងាត់ទាំងអស់ត្រូវបានកំណត់ឡើងវិញដោយជោគជ័យ!\n• Super Admin: superadmin / 1234\n• Admin: admin / 1111\n• Cashier: dara / 2222\n• Stock: vibol / 3333' 
           : '✅ All passwords have been reset successfully!\n• Super Admin: superadmin / 1234\n• Admin: admin / 1111\n• Cashier: dara / 2222\n• Stock: vibol / 3333');
       };

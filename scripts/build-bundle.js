@@ -1807,6 +1807,570 @@ function run() {
     code = code.replace(oldPickupTg, () => newPickupTg);
   }
 
+  // ========================================================================
+  // V3.4 Enterprise UX/UI Maintenance (Zero Native Popups, SVG Sidebar Icons,
+  // Vertical Settings Layout, & 120ms Debounced POS Product Search)
+  // ========================================================================
+
+  // 1. Add UIModal.alert() and UIModal.notify() onto UIModal
+  const uiModalAnchor = "  class UIModal {\n    static confirm({";
+  const uiModalWithAlert = `  class UIModal {
+    static alert({ title = 'Notice', message = '', icon = 'ℹ️', okText = 'OK' } = {}) {
+      return new Promise((resolve) => {
+        if (typeof document === 'undefined' || !document.body) { resolve(true); return; }
+        const prev = document.getElementById('ui-modal-overlay');
+        if (prev) prev.remove();
+        const overlay = document.createElement('div');
+        overlay.id = 'ui-modal-overlay';
+        overlay.className = 'modal-overlay active';
+        overlay.style.zIndex = '2050';
+        overlay.innerHTML = \`
+          <div class="ui-modal-dialog" role="alertdialog" aria-modal="true">
+            <div class="ui-modal-header">
+              <div class="ui-modal-icon-badge">\${icon}</div>
+              <div class="ui-modal-title-wrap">
+                <div class="ui-modal-title">\${SecurityUtil.escapeHtml(title)}</div>
+              </div>
+              <button type="button" class="modal-close-btn" id="uim-close">✕</button>
+            </div>
+            <div class="ui-modal-body">
+              <div class="ui-modal-message">\${SecurityUtil.escapeHtml(String(message || ''))}</div>
+            </div>
+            <div class="ui-modal-footer">
+              <button type="button" class="btn btn-primary font-bold" id="uim-ok">\${SecurityUtil.escapeHtml(okText)}</button>
+            </div>
+          </div>
+        \`;
+        document.body.appendChild(overlay);
+        const done = () => { overlay.remove(); resolve(true); };
+        const closeBtn = overlay.querySelector('#uim-close');
+        const okBtn = overlay.querySelector('#uim-ok');
+        if (closeBtn) closeBtn.onclick = done;
+        if (okBtn) {
+          okBtn.onclick = done;
+          if (okBtn.focus) setTimeout(() => okBtn.focus(), 20);
+        }
+        overlay.onclick = (e) => { if (e.target === overlay) done(); };
+      });
+    }
+
+    static notify(rawMessage, options = {}) {
+      const msg = String(rawMessage === undefined || rawMessage === null ? '' : rawMessage).trim();
+      if (!msg) return;
+      const lower = msg.toLowerCase();
+      let type = options.type || 'info';
+      let icon = 'ℹ️';
+      let title = 'POS Notice';
+      if (type === 'info') {
+        if (/✓|✅|ជោគជ័យ|copied|saved|restored|sent|added|created|updated|connected|success|removed|cancelled|reset/.test(lower)) {
+          type = 'success';
+          icon = '✅';
+          title = 'Success';
+        } else if (/❌|error|failed|denied|invalid|cannot|blocked|មិនអាច|បរាជ័យ|unauthorized/.test(lower)) {
+          type = 'error';
+          icon = '❌';
+          title = 'Action Blocked';
+        } else if (/⚠️|warning|សូម|missing|required|empty|insufficient|must|please|not configured/.test(lower)) {
+          type = 'warning';
+          icon = '⚠️';
+          title = 'Attention';
+        }
+      }
+      const lineCount = msg.split('\\n').length;
+      if (!options.forceModal && lineCount <= 2 && msg.length <= 180 && typeof app !== 'undefined' && app && typeof app.showToast === 'function') {
+        app.showToast(msg, type);
+        return;
+      }
+      return this.alert({ title: options.title || title, message: msg, icon });
+    }
+
+    static confirm({`;
+  if (code.includes(uiModalAnchor) && !code.includes('static notify(rawMessage')) {
+    code = code.replace(uiModalAnchor, () => uiModalWithAlert);
+  }
+
+  // 2. Replace all 10 remaining native confirm() and 4 native prompt() dialogs with UIModal
+  const modalUpgrades = [
+    // 2a. AuthService.logout
+    [
+      `    static logout(promptConfirm = false) {
+      if (promptConfirm) {
+        const isKh = i18n.getLanguage() === 'kh';
+        const msg = isKh ? 'តើអ្នកប្រាកដជាចង់ចាកចេញពីប្រព័ន្ធ POS មែនទេ?' : 'Are you sure you want to log out of the POS system?';
+        if (!confirm(msg)) return false;
+      }
+      this.lockTerminal();
+      return true;
+    }`,
+      `    static async logout(promptConfirm = false) {
+      if (promptConfirm) {
+        const isKh = i18n.getLanguage() === 'kh';
+        const ok = await UIModal.confirm({
+          title: isKh ? 'ចាកចេញ / ចាក់សោ POS?' : 'Log Out / Lock POS?',
+          message: isKh ? 'តើអ្នកប្រាកដជាចង់ចាកចេញពីប្រព័ន្ធ POS មែនទេ?' : 'Are you sure you want to log out of the POS system?',
+          icon: '🔒',
+          confirmText: isKh ? 'ចាកចេញ' : 'Log Out',
+          cancelText: isKh ? 'បោះបង់' : 'Cancel',
+          danger: true
+        });
+        if (!ok) return false;
+      }
+      this.lockTerminal();
+      return true;
+    }`
+    ],
+    // 2b. Inventory delete material
+    [
+      `      this.container.querySelectorAll('[data-delete-mat-id]').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.getAttribute('data-delete-mat-id');
+          if (confirm('Are you sure you want to permanently delete this inventory material?')) {
+            store.deleteMaterial(id);
+            this.render();
+          }
+        };
+      });`,
+      `      this.container.querySelectorAll('[data-delete-mat-id]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute('data-delete-mat-id');
+          const ok = await UIModal.confirm({
+            title: 'Delete Inventory Material?',
+            message: 'Are you sure you want to permanently delete this inventory material?',
+            icon: '🗑️',
+            confirmText: 'Delete',
+            danger: true
+          });
+          if (ok) {
+            store.deleteMaterial(id);
+            this.render();
+          }
+        };
+      });`
+    ],
+    // 2c. Void invoice prompt + Delete invoice prompt/confirm
+    [
+      `          const reason = prompt(isKh ? 'សូមបញ្ជាក់មូលហេតុនៃការមោឃៈវិក្កយបត្រ:' : 'Please enter the reason for voiding this invoice:');`,
+      `          const reason = await UIModal.prompt({
+            title: isKh ? 'មោឃៈវិក្កយបត្រ (Void Invoice)' : 'Void Invoice',
+            message: isKh ? 'សូមបញ្ជាក់មូលហេតុនៃការមោឃៈវិក្កយបត្រ:' : 'Please enter the reason for voiding this invoice:',
+            icon: '🚫',
+            label: isKh ? 'មូលហេតុ (Reason)' : 'Void Reason',
+            placeholder: isKh ? 'ឧ. អតិថិជនប្តូរចិត្ត / ចុចខុស' : 'e.g. Customer cancelled / wrong entry',
+            confirmText: isKh ? 'មោឃៈវិក្កយបត្រ' : 'Void Invoice'
+          });`
+    ],
+    [
+      `      if (delBtn) {
+        delBtn.onclick = () => {
+          const reason = prompt('Permanently delete invoice? Enter audit reason:') || 'Administrative purge';
+          if (confirm(\`Are you sure you want to permanently delete Invoice #\${invoice.id}?\\nIt will be completely removed from POS and Google Sheets, including its line items and payment records.\`)) {
+            const res = store.deleteInvoice(invoice.id, reason);
+            if (res.success) {
+              alert(\`Invoice #\${invoice.id} has been completely removed from POS and Google Sheets.\`);
+              close();
+              this.render();
+            }
+          }
+        };
+      }`,
+      `      if (delBtn) {
+        delBtn.onclick = async () => {
+          const reason = await UIModal.prompt({
+            title: \`Delete Invoice #\${invoice.id}\`,
+            message: 'Enter an audit reason before permanently removing this invoice from POS and Google Sheets.',
+            icon: '🗑️',
+            label: 'Audit Reason',
+            defaultValue: 'Administrative purge',
+            confirmText: 'Continue'
+          });
+          if (reason === null) return;
+          const ok = await UIModal.confirm({
+            title: \`Permanently Delete #\${invoice.id}?\`,
+            message: \`Invoice #\${invoice.id}, its line items, and payment records will be permanently removed from POS and Google Sheets.\`,
+            icon: '⚠️',
+            confirmText: 'Delete Permanently',
+            danger: true
+          });
+          if (ok) {
+            const res = store.deleteInvoice(invoice.id, reason.trim() || 'Administrative purge');
+            if (res.success) {
+              UIModal.notify(\`Invoice #\${invoice.id} has been completely removed from POS and Google Sheets.\`, { type: 'success' });
+              close();
+              this.render();
+            }
+          }
+        };
+      }`
+    ],
+    // 2d. Debt reminder clipboard fallback prompts
+    [
+      `            } else {
+              prompt('Copy this reminder:', reminderText);
+            }
+          } catch (e) {
+            prompt('Copy this reminder:', reminderText);
+          }`,
+      `            } else {
+              await UIModal.prompt({ title: 'Copy Debt Reminder', message: 'Copy the message below to send to your customer:', icon: '📋', label: 'Reminder Text', defaultValue: reminderText, confirmText: 'Done' });
+            }
+          } catch (e) {
+            await UIModal.prompt({ title: 'Copy Debt Reminder', message: 'Copy the message below to send to your customer:', icon: '📋', label: 'Reminder Text', defaultValue: reminderText, confirmText: 'Done' });
+          }`
+    ],
+    // 2e. Delete product confirm
+    [
+      `      this.container.querySelectorAll('[data-archive-pid]').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.getAttribute('data-archive-pid');
+          if (confirm(i18n.t('val_confirm_delete') + '\\n(This will completely remove the product from POS and Google Sheets)')) {
+            store.deleteProduct(id, true);
+            this.render();
+          }
+        };
+      });`,
+      `      this.container.querySelectorAll('[data-archive-pid]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute('data-archive-pid');
+          const ok = await UIModal.confirm({
+            title: 'Delete Product?',
+            message: i18n.t('val_confirm_delete') + '\\n(This will completely remove the product from POS and Google Sheets)',
+            icon: '🗑️',
+            confirmText: 'Delete',
+            danger: true
+          });
+          if (ok) {
+            store.deleteProduct(id, true);
+            this.render();
+          }
+        };
+      });`
+    ],
+    // 2f. Delete category confirm
+    [
+      `        btn.onclick = () => {
+          const id = btn.getAttribute('data-delete-cat');
+          const count = store.products.filter(p => p.category_id === id && p.is_active).length;
+          const msg = count > 0 
+            ? \`This category contains \${count} active products.\\nAre you sure you want to permanently delete this category? It will be completely removed from POS and Google Sheets.\`
+            : 'Are you sure you want to permanently delete this category? It will be completely removed from POS and Google Sheets.';
+          
+          if (confirm(msg)) {
+            store.deleteCategory(id);
+            this.render();
+          }
+        };`,
+      `        btn.onclick = async () => {
+          const id = btn.getAttribute('data-delete-cat');
+          const count = store.products.filter(p => p.category_id === id && p.is_active).length;
+          const msg = count > 0 
+            ? \`This category contains \${count} active products.\\nAre you sure you want to permanently delete this category? It will be completely removed from POS and Google Sheets.\`
+            : 'Are you sure you want to permanently delete this category? It will be completely removed from POS and Google Sheets.';
+          const ok = await UIModal.confirm({
+            title: 'Delete Category?',
+            message: msg,
+            icon: '🗑️',
+            confirmText: 'Delete Category',
+            danger: true
+          });
+          if (ok) {
+            store.deleteCategory(id);
+            this.render();
+          }
+        };`
+    ],
+    // 2g. Deactivate staff confirm
+    [
+      `          btn.onclick = () => {
+            const uid = btn.getAttribute('data-deactivate-uid');
+            if (AuthService.isLastSuperAdmin(uid)) {
+              alert(i18n.t('val_cannot_delete_last_super_admin'));
+              return;
+            }
+            if (confirm('Deactivate this staff account?')) {
+              store.deleteUser(uid);
+              this.render();
+            }
+          };`,
+      `          btn.onclick = async () => {
+            const uid = btn.getAttribute('data-deactivate-uid');
+            if (AuthService.isLastSuperAdmin(uid)) {
+              UIModal.notify(i18n.t('val_cannot_delete_last_super_admin'), { type: 'error' });
+              return;
+            }
+            const ok = await UIModal.confirm({
+              title: 'Deactivate Staff Account?',
+              message: 'This staff member will no longer be able to sign in until reactivated.',
+              icon: '👤',
+              confirmText: 'Deactivate',
+              danger: true
+            });
+            if (ok) {
+              store.deleteUser(uid);
+              this.render();
+            }
+          };`
+    ],
+    // 2h. Delete staff permanently confirm
+    [
+      `          btn.onclick = () => {
+            const uid = btn.getAttribute('data-delete-uid');
+            if (AuthService.isLastSuperAdmin(uid)) {
+              alert(i18n.t('val_cannot_delete_last_super_admin'));
+              return;
+            }
+            const user = store.users.find(u => u.id === uid);
+            const username = user ? user.username : uid;
+            if (confirm(\`Are you sure you want to permanently delete staff account "\${username}"?\\nThis user will be completely removed from POS and Google Sheets.\`)) {
+              const res = store.deleteUser(uid, true);
+              if (res.success) {
+                this.render();
+              } else {
+                alert('Failed to delete user: ' + res.reason);
+              }
+            }
+          };`,
+      `          btn.onclick = async () => {
+            const uid = btn.getAttribute('data-delete-uid');
+            if (AuthService.isLastSuperAdmin(uid)) {
+              UIModal.notify(i18n.t('val_cannot_delete_last_super_admin'), { type: 'error' });
+              return;
+            }
+            const user = store.users.find(u => u.id === uid);
+            const username = user ? user.username : uid;
+            const ok = await UIModal.confirm({
+              title: \`Delete Staff "\${username}"?\`,
+              message: \`Are you sure you want to permanently delete staff account "\${username}"?\\nThis user will be completely removed from POS and Google Sheets.\`,
+              icon: '🗑️',
+              confirmText: 'Delete Permanently',
+              danger: true
+            });
+            if (ok) {
+              const res = store.deleteUser(uid, true);
+              if (res.success) {
+                this.render();
+              } else {
+                UIModal.notify('Failed to delete user: ' + res.reason, { type: 'error' });
+              }
+            }
+          };`
+    ],
+    // 2i. Reset role permission matrix confirm
+    [
+      `        const handleResetMatrix = () => {
+          if (confirm(i18n.t('matrix_reset_confirm'))) {
+            const res = store.resetRolePermissionsToDefault();
+            if (res.success) {
+              window.dispatchEvent(new CustomEvent('printpro:notify', {
+                detail: { message: i18n.t('matrix_reset_success'), type: 'success' }
+              }));
+              this.render();
+            }
+          }
+        };`,
+      `        const handleResetMatrix = async () => {
+          const ok = await UIModal.confirm({
+            title: 'Reset Role Permissions?',
+            message: i18n.t('matrix_reset_confirm'),
+            icon: '🛡️',
+            confirmText: 'Reset Defaults',
+            danger: true
+          });
+          if (ok) {
+            const res = store.resetRolePermissionsToDefault();
+            if (res.success) {
+              window.dispatchEvent(new CustomEvent('printpro:notify', {
+                detail: { message: i18n.t('matrix_reset_success'), type: 'success' }
+              }));
+              this.render();
+            }
+          }
+        };`
+    ],
+    // 2j. Clear security audit logs confirm
+    [
+      `          btnClear.onclick = () => {
+            if (confirm('Are you sure you want to clear all security audit logs? This action will be recorded in the security log.')) {
+              SecurityAuditLog.clearLogs();
+              this.render();
+            }
+          };`,
+      `          btnClear.onclick = async () => {
+            const ok = await UIModal.confirm({
+              title: 'Clear Security Audit Logs?',
+              message: 'Are you sure you want to clear all security audit logs? This action will itself be recorded in the security log.',
+              icon: '🛡️',
+              confirmText: 'Clear Logs',
+              danger: true
+            });
+            if (ok) {
+              SecurityAuditLog.clearLogs();
+              this.render();
+            }
+          };`
+    ],
+    // 2k. Factory reset confirm
+    [
+      `          btnReset.onclick = () => {
+            if (confirm(i18n.t('val_confirm_reset'))) {
+              repo.factoryReset();
+              store.loadState();
+              alert('System has been reset to factory defaults.');
+              window.location.reload();
+            }
+          };`,
+      `          btnReset.onclick = async () => {
+            const ok = await UIModal.confirm({
+              title: 'Factory Reset POS System?',
+              message: i18n.t('val_confirm_reset'),
+              icon: '⚠️',
+              confirmText: 'Factory Reset',
+              danger: true
+            });
+            if (ok) {
+              repo.factoryReset();
+              store.loadState();
+              await UIModal.alert({ title: 'Factory Reset Complete', message: 'System has been reset to factory defaults.', icon: '✅', okText: 'Reload POS' });
+              window.location.reload();
+            }
+          };`
+    ]
+  ];
+  for (const [oldBlock, newBlock] of modalUpgrades) {
+    if (code.includes(oldBlock)) {
+      code = code.replace(oldBlock, () => newBlock);
+    }
+  }
+
+  // Replace all remaining standalone alert(...) calls with non-blocking UIModal.notify(...)
+  // (preserves UIModal's own `static alert(` definition)
+  code = code.replace(/(?<!static\s)(?<![A-Za-z0-9_.$])alert\s*\(/g, () => 'UIModal.notify(');
+
+  // 3. Upgrade AppSidebar to uniform Lucide-style 18px SVG icons
+  const oldSidebarSections = `        {
+          titleKey: 'nav_overview',
+          items: [
+            { id: 'dashboard', labelKey: 'menu_dashboard', icon: '📊', permission: 'dashboard' }
+          ]
+        },
+        {
+          titleKey: 'nav_operations',
+          items: [
+            { id: 'pos', labelKey: 'menu_pos', icon: '🛒', permission: 'pos' },
+            { id: 'production', labelKey: 'menu_production', icon: '🛠️', permission: 'production', badge: activeJobsCount > 0 ? activeJobsCount : null },
+            { id: 'quotations', labelKey: 'menu_quotations', icon: '📄', permission: 'quotations', badge: activeQuotesCount > 0 ? activeQuotesCount : null },
+            { id: 'customers', labelKey: 'menu_customers', icon: '👥', permission: 'pos' },
+            { id: 'shift', labelKey: 'menu_shift', icon: '💵', permission: 'pos' },
+            { id: 'inventory', labelKey: 'menu_inventory', icon: '📦', permission: 'inventory', badge: lowStockCount > 0 ? lowStockCount : null },
+            { id: 'suppliers', labelKey: 'menu_suppliers', icon: '🚚', permission: 'inventory' },
+            { id: 'invoices', labelKey: 'menu_invoices', icon: '🧾', permission: 'invoices' },
+            { id: 'debtors', labelKey: 'menu_debtors', icon: '💰', permission: 'debtors', badge: debtorInvoicesCount > 0 ? debtorInvoicesCount : null }
+          ]
+        },
+        {
+          titleKey: 'nav_catalog',
+          items: [
+            { id: 'products', labelKey: 'menu_products', icon: '🏷️', permission: 'products' },
+            { id: 'categories', labelKey: 'menu_categories', icon: '📂', permission: 'categories' }
+          ]
+        },
+        {
+          titleKey: 'nav_finance',
+          items: [
+            { id: 'reports', labelKey: 'menu_reports', icon: '📈', permission: 'reports' },
+            { id: 'expenses', labelKey: 'menu_expenses', icon: '💸', permission: 'expenses' },
+            { id: 'adjustments', labelKey: 'menu_adjustments', icon: '⚖️', permission: 'adjustments' }
+          ]
+        },
+        {
+          titleKey: 'nav_system',
+          items: [
+            { id: 'settings', labelKey: 'menu_settings', icon: '⚙️', permission: 'settings' }
+          ]
+        }`;
+  const newSidebarSections = `        {
+          titleKey: 'nav_overview',
+          items: [
+            { id: 'dashboard', labelKey: 'menu_dashboard', icon: POS_FEATURES.SidebarIconSet.get('dashboard'), permission: 'dashboard' }
+          ]
+        },
+        {
+          titleKey: 'nav_operations',
+          items: [
+            { id: 'pos', labelKey: 'menu_pos', icon: POS_FEATURES.SidebarIconSet.get('pos'), permission: 'pos' },
+            { id: 'production', labelKey: 'menu_production', icon: POS_FEATURES.SidebarIconSet.get('production'), permission: 'production', badge: activeJobsCount > 0 ? activeJobsCount : null },
+            { id: 'quotations', labelKey: 'menu_quotations', icon: POS_FEATURES.SidebarIconSet.get('quotations'), permission: 'quotations', badge: activeQuotesCount > 0 ? activeQuotesCount : null },
+            { id: 'customers', labelKey: 'menu_customers', icon: POS_FEATURES.SidebarIconSet.get('customers'), permission: 'pos' },
+            { id: 'shift', labelKey: 'menu_shift', icon: POS_FEATURES.SidebarIconSet.get('shift'), permission: 'pos' },
+            { id: 'inventory', labelKey: 'menu_inventory', icon: POS_FEATURES.SidebarIconSet.get('inventory'), permission: 'inventory', badge: lowStockCount > 0 ? lowStockCount : null },
+            { id: 'suppliers', labelKey: 'menu_suppliers', icon: POS_FEATURES.SidebarIconSet.get('suppliers'), permission: 'inventory' },
+            { id: 'invoices', labelKey: 'menu_invoices', icon: POS_FEATURES.SidebarIconSet.get('invoices'), permission: 'invoices' },
+            { id: 'debtors', labelKey: 'menu_debtors', icon: POS_FEATURES.SidebarIconSet.get('debtors'), permission: 'debtors', badge: debtorInvoicesCount > 0 ? debtorInvoicesCount : null }
+          ]
+        },
+        {
+          titleKey: 'nav_catalog',
+          items: [
+            { id: 'products', labelKey: 'menu_products', icon: POS_FEATURES.SidebarIconSet.get('products'), permission: 'products' },
+            { id: 'categories', labelKey: 'menu_categories', icon: POS_FEATURES.SidebarIconSet.get('categories'), permission: 'categories' }
+          ]
+        },
+        {
+          titleKey: 'nav_finance',
+          items: [
+            { id: 'reports', labelKey: 'menu_reports', icon: POS_FEATURES.SidebarIconSet.get('reports'), permission: 'reports' },
+            { id: 'expenses', labelKey: 'menu_expenses', icon: POS_FEATURES.SidebarIconSet.get('expenses'), permission: 'expenses' },
+            { id: 'adjustments', labelKey: 'menu_adjustments', icon: POS_FEATURES.SidebarIconSet.get('adjustments'), permission: 'adjustments' }
+          ]
+        },
+        {
+          titleKey: 'nav_system',
+          items: [
+            { id: 'settings', labelKey: 'menu_settings', icon: POS_FEATURES.SidebarIconSet.get('settings'), permission: 'settings' }
+          ]
+        }`;
+  if (code.includes(oldSidebarSections)) {
+    code = code.replace(oldSidebarSections, () => newSidebarSections);
+  }
+  const oldLogoutIcon = '<span class="sidebar-logout-icon">🚪</span>';
+  const newLogoutIcon = '<span class="sidebar-logout-icon">${POS_FEATURES.SidebarIconSet.get(\'logout\')}</span>';
+  if (code.includes(oldLogoutIcon)) {
+    code = code.replace(oldLogoutIcon, () => newLogoutIcon);
+  }
+
+  // 4. Add 120ms debounce on POS product search for smooth typing with large catalogs
+  const oldSearchBind = `      if (searchInput) {
+        searchInput.oninput = (e) => {
+          this.searchQuery = e.target.value;
+          if (searchClear) searchClear.style.display = this.searchQuery ? 'flex' : 'none';
+          this.renderCatalog();
+        };
+      }`;
+  const newSearchBind = `      if (searchInput) {
+        searchInput.oninput = (e) => {
+          this.searchQuery = e.target.value;
+          if (searchClear) searchClear.style.display = this.searchQuery ? 'flex' : 'none';
+          if (this._searchDebounceTimer) clearTimeout(this._searchDebounceTimer);
+          if (!this.searchQuery) {
+            this.renderCatalog();
+          } else {
+            this._searchDebounceTimer = setTimeout(() => this.renderCatalog(), 120);
+          }
+        };
+      }`;
+  if (code.includes(oldSearchBind)) {
+    code = code.replace(oldSearchBind, () => newSearchBind);
+  }
+
+  // 5. Wrap Settings tab bar & body in 2-column vertical left sub-nav shell
+  const oldSettingsShellStart = `          <div class="settings-tab-bar">`;
+  const newSettingsShellStart = `          <div class="settings-workspace-shell">\n          <div class="settings-tab-bar">`;
+  const oldSettingsShellEnd = `          <div id="settings-tab-body">\n            \${this.renderActiveTabContent(isSuperAdmin)}\n          </div>`;
+  const newSettingsShellEnd = `          <div id="settings-tab-body">\n            \${this.renderActiveTabContent(isSuperAdmin)}\n          </div>\n          </div>`;
+  if (code.includes(oldSettingsShellStart) && code.includes(oldSettingsShellEnd) && !code.includes('settings-workspace-shell')) {
+    code = code.replace(oldSettingsShellStart, () => newSettingsShellStart);
+    code = code.replace(oldSettingsShellEnd, () => newSettingsShellEnd);
+  }
+
   // Fix minor stray parentheses on empty-cart VAT display
   code = code.replace(/\+\$\(\$\{Number\(totals\.tax_usd \|\| 0\)\.toFixed\(2\)\}\)/g, () => '+$${Number(totals.tax_usd || 0).toFixed(2)}');
 
