@@ -3607,6 +3607,8 @@
 
 
 
+
+
 /* ==========================================================================
    CAMBODIA PRINT & FRAME PRO - STANDALONE COMPILATION BUNDLE
    Zero-dependency, runs on file:// and http:// in all modern browsers.
@@ -13287,19 +13289,23 @@
 
         const inCartQty = this.getCartQtyForProduct(p.id);
 
+        const safePhotoUrl = p.image_url ? SecurityUtil.sanitizeImageUrl(p.image_url) : '';
+        const hasPhoto = Boolean(safePhotoUrl);
         return `
-          <div class="pos-product-card ${isOutOfStock ? 'out-of-stock' : ''} ${inCartQty > 0 ? 'in-cart' : ''}" data-pid="${p.id}">
+          <div class="pos-product-card ${hasPhoto ? 'has-photo-card' : 'no-photo-card'} ${isArea ? 'is-area-card' : 'is-fixed-card'} ${isOutOfStock ? 'out-of-stock' : ''} ${inCartQty > 0 ? 'in-cart' : ''}" data-pid="${p.id}">
             <span class="card-qty-badge" ${inCartQty > 0 ? '' : 'hidden'}>${inCartQty}</span>
             <span class="card-added-flash">✓ ${i18n.getLanguage() === 'kh' ? 'បានបន្ថែម' : 'Added'}</span>
-            <div class="card-img-placeholder">
-              ${p.image_url ? 
-                (SecurityUtil.sanitizeImageUrl(p.image_url) ? `<img src="${SecurityUtil.escapeHtml(SecurityUtil.sanitizeImageUrl(p.image_url))}" alt="${SecurityUtil.escapeHtml(p.name_en || p.name_kh)}" loading="lazy">` : `<span class="card-img-placeholder-icon">🖼️</span>`) : 
-                `<span>${p.icon || (isArea ? '📐' : '🖼️')}</span>`
-              }
-              <span class="pricing-type-tag" style="background: ${isArea ? 'linear-gradient(135deg, #0d9488, #059669)' : 'linear-gradient(135deg, #4f46e5, #4338ca)'};">
-                ${isArea ? '📐 m²' : '🏷️ Fixed'}
-              </span>
-            </div>
+            ${hasPhoto ? `
+              <div class="card-img-placeholder">
+                <img src="${SecurityUtil.escapeHtml(safePhotoUrl)}" alt="${SecurityUtil.escapeHtml(p.name_en || p.name_kh)}" loading="lazy">
+                <span class="pricing-type-tag ${isArea ? 'tag-area' : 'tag-fixed'}">${isArea ? 'm²' : 'Fixed'}</span>
+              </div>
+            ` : `
+              <div class="card-sku-header">
+                <span class="card-sku-icon ${isArea ? 'is-area' : 'is-fixed'}">${isArea ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>' : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>'}</span>
+                <span class="card-sku-type ${isArea ? 'tag-area' : 'tag-fixed'}">${isArea ? 'AREA m²' : 'FIXED'}</span>
+              </div>
+            `}
 
             <div class="card-info">
               <div class="card-title-kh">${SecurityUtil.escapeHtml(p.name_kh)}</div>
@@ -16094,14 +16100,13 @@
 
             ${AuthService.hasPermission('MANAGE_PRODUCTS') ? `
               <button class="btn btn-primary" id="btn-add-new-product">
-                <span>➕</span>
                 <span>${i18n.t('prod_add_product')}</span>
               </button>
             ` : ''}
           </div>
 
-          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
-            <div style="display: flex; gap: 8px; overflow-x: auto;">
+          <div class="products-filter-toolbar" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap;">
+            <div class="products-cat-scroll" style="display: flex; gap: 8px; overflow-x: auto; flex: 1; min-width: 0; padding-bottom: 2px;">
               <button class="btn btn-sm ${this.categoryFilter === 'ALL' ? 'btn-primary' : 'btn-secondary'}" data-pcat="ALL">
                 All Categories
               </button>
@@ -18114,7 +18119,7 @@
               </div>
 
               <div class="form-group">
-                <label class="form-label">${i18n.t('set_address_kh')} (អាសយដ្ឋានខ្មែរ)</label>
+                <label class="form-label">${i18n.t('set_address_kh')}</label>
                 <input type="text" class="form-input" id="set-addr-kh" value="${s.address_kh || ''}">
               </div>
 

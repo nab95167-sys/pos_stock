@@ -2644,6 +2644,72 @@ function run() {
     code = code.replace(oldSecBindAnchor, () => newSecBindAnchor);
   }
 
+  // ========================================================================
+  // V3.6 Commercial Visual Polish (Sleek No-Photo SKU Tiles, Clean Products Toolbar,
+  // Remove Double-Plus CTA & Fix Duplicate Khmer Address Label)
+  // ========================================================================
+
+  // 1. Commercial Square/Shopify-style POS Product Cards (compact SKU tile when no photo, full thumbnail when photo exists)
+  const oldPosCardMarkup = `        return \`
+          <div class="pos-product-card \${isOutOfStock ? 'out-of-stock' : ''} \${inCartQty > 0 ? 'in-cart' : ''}" data-pid="\${p.id}">
+            <span class="card-qty-badge" \${inCartQty > 0 ? '' : 'hidden'}>\${inCartQty}</span>
+            <span class="card-added-flash">✓ \${i18n.getLanguage() === 'kh' ? 'បានបន្ថែម' : 'Added'}</span>
+            <div class="card-img-placeholder">
+              \${p.image_url ? 
+                (SecurityUtil.sanitizeImageUrl(p.image_url) ? \`<img src="\${SecurityUtil.escapeHtml(SecurityUtil.sanitizeImageUrl(p.image_url))}" alt="\${SecurityUtil.escapeHtml(p.name_en || p.name_kh)}" loading="lazy">\` : \`<span class="card-img-placeholder-icon">🖼️</span>\`) : 
+                \`<span>\${p.icon || (isArea ? '📐' : '🖼️')}</span>\`
+              }
+              <span class="pricing-type-tag" style="background: \${isArea ? 'linear-gradient(135deg, #0d9488, #059669)' : 'linear-gradient(135deg, #4f46e5, #4338ca)'};">
+                \${isArea ? '📐 m²' : '🏷️ Fixed'}
+              </span>
+            </div>`;
+  const newPosCardMarkup = `        const safePhotoUrl = p.image_url ? SecurityUtil.sanitizeImageUrl(p.image_url) : '';
+        const hasPhoto = Boolean(safePhotoUrl);
+        return \`
+          <div class="pos-product-card \${hasPhoto ? 'has-photo-card' : 'no-photo-card'} \${isArea ? 'is-area-card' : 'is-fixed-card'} \${isOutOfStock ? 'out-of-stock' : ''} \${inCartQty > 0 ? 'in-cart' : ''}" data-pid="\${p.id}">
+            <span class="card-qty-badge" \${inCartQty > 0 ? '' : 'hidden'}>\${inCartQty}</span>
+            <span class="card-added-flash">✓ \${i18n.getLanguage() === 'kh' ? 'បានបន្ថែម' : 'Added'}</span>
+            \${hasPhoto ? \`
+              <div class="card-img-placeholder">
+                <img src="\${SecurityUtil.escapeHtml(safePhotoUrl)}" alt="\${SecurityUtil.escapeHtml(p.name_en || p.name_kh)}" loading="lazy">
+                <span class="pricing-type-tag \${isArea ? 'tag-area' : 'tag-fixed'}">\${isArea ? 'm²' : 'Fixed'}</span>
+              </div>
+            \` : \`
+              <div class="card-sku-header">
+                <span class="card-sku-icon \${isArea ? 'is-area' : 'is-fixed'}">\${isArea ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>' : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>'}</span>
+                <span class="card-sku-type \${isArea ? 'tag-area' : 'tag-fixed'}">\${isArea ? 'AREA m²' : 'FIXED'}</span>
+              </div>
+            \`}`;
+  if (code.includes(oldPosCardMarkup)) {
+    code = code.replace(oldPosCardMarkup, () => newPosCardMarkup);
+  }
+
+  // 2. Fix Products view double-plus CTA (`➕ + បង្កើតទំនិញថ្មី` -> `+ បង្កើតទំនិញថ្មី`) & single-row search toolbar
+  const oldAddProdBtn = `              <button class="btn btn-primary" id="btn-add-new-product">
+                <span>➕</span>
+                <span>\${i18n.t('prod_add_product')}</span>
+              </button>`;
+  const newAddProdBtn = `              <button class="btn btn-primary" id="btn-add-new-product">
+                <span>\${i18n.t('prod_add_product')}</span>
+              </button>`;
+  if (code.includes(oldAddProdBtn)) {
+    code = code.replace(oldAddProdBtn, () => newAddProdBtn);
+  }
+
+  const oldProdToolbar = `          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+            <div style="display: flex; gap: 8px; overflow-x: auto;">`;
+  const newProdToolbar = `          <div class="products-filter-toolbar" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap;">
+            <div class="products-cat-scroll" style="display: flex; gap: 8px; overflow-x: auto; flex: 1; min-width: 0; padding-bottom: 2px;">`;
+  if (code.includes(oldProdToolbar)) {
+    code = code.replace(oldProdToolbar, () => newProdToolbar);
+  }
+
+  // 3. Fix duplicate Khmer address label in Settings
+  code = code.replace(
+    `<label class="form-label">\${i18n.t('set_address_kh')} (អាសយដ្ឋានខ្មែរ)</label>`,
+    () => `<label class="form-label">\${i18n.t('set_address_kh')}</label>`
+  );
+
   // Fix minor stray parentheses on empty-cart VAT display
   code = code.replace(/\+\$\(\$\{Number\(totals\.tax_usd \|\| 0\)\.toFixed\(2\)\}\)/g, () => '+$${Number(totals.tax_usd || 0).toFixed(2)}');
 
