@@ -1438,28 +1438,11 @@ function run() {
     }
   }
 
-  // V3.2 POS Register Sound Effects (Web Audio API — zero external MP3s, shared AudioContext, 1-click mute toggle)
-  const oldSoundClass = `  class SoundEffects {
-    static playBarcodeBeep() {
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(1760, ctx.currentTime);
-        gain.gain.setValueAtTime(0.12, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.08);
-      } catch (e) {}
-    }
-  }`;
+  // V3.2 POS Register Sound Effects (Web Audio API — zero external MP3s, shared AudioContext, first-click unlock & 1-click mute toggle)
   const newSoundClass = `  class SoundEffects {
     static _ctx = null;
+    static _unlocked = false;
+    static _lastAddAt = 0;
     static STORAGE_KEY = 'printpro_pos_sound';
 
     static isEnabled() {
@@ -1484,8 +1467,29 @@ function run() {
     static toggle() {
       const next = !this.isEnabled();
       this.setEnabled(next);
-      if (next) this.playTap();
+      if (next) this.playAddToCart(true);
       return next;
+    }
+
+    static initUnlock() {
+      if (this._unlocked || typeof document === 'undefined') return;
+      const unlockHandler = () => {
+        try {
+          const ctx = this._getCtx();
+          if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            ctx.resume().catch(() => {});
+          }
+          if (ctx && ctx.state === 'running') {
+            this._unlocked = true;
+            document.removeEventListener('pointerdown', unlockHandler, true);
+            document.removeEventListener('keydown', unlockHandler, true);
+            document.removeEventListener('touchstart', unlockHandler, true);
+          }
+        } catch (_) {}
+      };
+      document.addEventListener('pointerdown', unlockHandler, { capture: true, passive: true });
+      document.addEventListener('keydown', unlockHandler, { capture: true, passive: true });
+      document.addEventListener('touchstart', unlockHandler, { capture: true, passive: true });
     }
 
     static _getCtx() {
@@ -1495,20 +1499,14 @@ function run() {
         if (!this._ctx || this._ctx.state === 'closed') {
           this._ctx = new AudioCtx();
         }
-        if (this._ctx.state === 'suspended' && typeof this._ctx.resume === 'function') {
-          this._ctx.resume().catch(() => {});
-        }
         return this._ctx;
       } catch (_) {
         return null;
       }
     }
 
-    static _tone({ freq = 880, endFreq = null, duration = 0.075, type = 'sine', volume = 0.14, delay = 0 } = {}) {
-      if (!this.isEnabled()) return;
+    static _scheduleTone(ctx, { freq = 880, endFreq = null, duration = 0.08, type = 'sine', volume = 0.28, delay = 0 } = {}) {
       try {
-        const ctx = this._getCtx();
-        if (!ctx) return;
         const start = ctx.currentTime + delay;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -1523,46 +1521,86 @@ function run() {
         osc.connect(gain);
         gain.connect(ctx.destination);
         osc.start(start);
-        osc.stop(start + duration + 0.01);
+        osc.stop(start + duration + 0.015);
+      } catch (_) {}
+    }
+
+    static _tone(opts = {}) {
+      if (!this.isEnabled()) return;
+      try {
+        const ctx = this._getCtx();
+        if (!ctx) return;
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+          ctx.resume().then(() => {
+            this._unlocked = true;
+            this._scheduleTone(ctx, opts);
+          }).catch(() => {});
+        } else {
+          this._scheduleTone(ctx, opts);
+        }
       } catch (_) {}
     }
 
     static playBarcodeBeep() {
-      this._tone({ freq: 1760, duration: 0.08, type: 'sine', volume: 0.12 });
+      this._tone({ freq: 1800, duration: 0.09, type: 'sine', volume: 0.26 });
     }
 
-    /** Crisp pleasant POS pop/chime when clicking a sale product card */
-    static playAddToCart() {
-      this._tone({ freq: 880, endFreq: 1175, duration: 0.065, type: 'triangle', volume: 0.14 });
-      this._tone({ freq: 1318.5, duration: 0.055, type: 'sine', volume: 0.09, delay: 0.045 });
+    /** Crisp unmistakable POS beep + chime when clicking/adding a sale product */
+    static playAddToCart(force = false) {
+      const now = Date.now();
+      if (!force && now - this._lastAddAt < 45) return;
+      this._lastAddAt = now;
+      this._tone({ freq: 1046.5, endFreq: 1396.9, duration: 0.085, type: 'triangle', volume: 0.30 });
+      this._tone({ freq: 1567.98, duration: 0.075, type: 'sine', volume: 0.22, delay: 0.055 });
     }
 
-    /** Soft tactile tap (opening estimator / button feedback) */
+    /** Crisp tactile tap (opening estimator / area product click) */
     static playTap() {
-      this._tone({ freq: 660, endFreq: 784, duration: 0.045, type: 'sine', volume: 0.09 });
+      this._tone({ freq: 784, endFreq: 987.77, duration: 0.055, type: 'triangle', volume: 0.22 });
     }
 
-    /** Soft low tick when removing/clearing cart items */
+    /** Soft descending tick when decrementing/removing/clearing cart items */
     static playRemove() {
-      this._tone({ freq: 420, endFreq: 280, duration: 0.06, type: 'sine', volume: 0.10 });
+      this._tone({ freq: 440, endFreq: 260, duration: 0.075, type: 'sine', volume: 0.24 });
     }
 
-    /** Subtle warning double-buzz when item is out of stock or blocked */
+    /** Warning double-buzz when item is out of stock or blocked */
     static playError() {
-      this._tone({ freq: 240, duration: 0.08, type: 'sawtooth', volume: 0.08 });
-      this._tone({ freq: 190, duration: 0.10, type: 'sawtooth', volume: 0.08, delay: 0.095 });
+      this._tone({ freq: 240, duration: 0.09, type: 'sawtooth', volume: 0.20 });
+      this._tone({ freq: 180, duration: 0.11, type: 'sawtooth', volume: 0.20, delay: 0.10 });
     }
 
     /** Cash-register harmonic success chime on completed checkout */
     static playSaleComplete() {
-      this._tone({ freq: 523.25, duration: 0.09, type: 'triangle', volume: 0.13, delay: 0 });
-      this._tone({ freq: 659.25, duration: 0.09, type: 'triangle', volume: 0.13, delay: 0.07 });
-      this._tone({ freq: 783.99, duration: 0.12, type: 'triangle', volume: 0.14, delay: 0.14 });
-      this._tone({ freq: 1046.5, duration: 0.18, type: 'sine', volume: 0.12, delay: 0.21 });
+      this._tone({ freq: 523.25, duration: 0.10, type: 'triangle', volume: 0.28, delay: 0 });
+      this._tone({ freq: 659.25, duration: 0.10, type: 'triangle', volume: 0.28, delay: 0.075 });
+      this._tone({ freq: 783.99, duration: 0.12, type: 'triangle', volume: 0.30, delay: 0.15 });
+      this._tone({ freq: 1046.5, duration: 0.20, type: 'sine', volume: 0.26, delay: 0.225 });
     }
-  }`;
-  if (code.includes(oldSoundClass)) {
-    code = code.replace(oldSoundClass, () => newSoundClass);
+  }
+  SoundEffects.initUnlock();
+
+`;
+  code = replaceBlock(
+    code,
+    '  class SoundEffects {',
+    '  class BarcodeScannerService {',
+    newSoundClass,
+    'SoundEffects V3.2 upgrade'
+  );
+
+  // Trigger SoundEffects inside Store.addToCart so EVERY add-product path plays sound reliably
+  const oldAddToCartEmit = `        }
+      }
+      this.emit('cart:updated', { cart: this.cart, totals: this.getCartTotals() });
+    }`;
+  const newAddToCartEmit = `        }
+      }
+      if (typeof SoundEffects !== 'undefined') SoundEffects.playAddToCart();
+      this.emit('cart:updated', { cart: this.cart, totals: this.getCartTotals() });
+    }`;
+  if (code.includes(oldAddToCartEmit) && !code.includes("if (typeof SoundEffects !== 'undefined') SoundEffects.playAddToCart();")) {
+    code = code.replace(oldAddToCartEmit, () => newAddToCartEmit);
   }
 
   // Trigger SoundEffects on POS product clicks (fixed, area-based, out-of-stock)
@@ -1599,7 +1637,35 @@ function run() {
     code = code.replace(oldCardClick, () => newCardClick);
   }
 
-  // Trigger sound when adding from EstimatorModal & completing checkout
+  // Trigger SoundEffects on cart +, -, remove, and clear cart buttons
+  const oldCartActions = `            if (action === 'inc') {
+              store.updateCartItemQty(lineId, item.quantity + 1);
+            } else if (action === 'dec') {
+              store.updateCartItemQty(lineId, item.quantity - 1);
+            } else if (action === 'del') {
+              store.removeCartItem(lineId);
+            }`;
+  const newCartActions = `            if (action === 'inc') {
+              SoundEffects.playAddToCart();
+              store.updateCartItemQty(lineId, item.quantity + 1);
+            } else if (action === 'dec') {
+              SoundEffects.playRemove();
+              store.updateCartItemQty(lineId, item.quantity - 1);
+            } else if (action === 'del') {
+              SoundEffects.playRemove();
+              store.removeCartItem(lineId);
+            }`;
+  if (code.includes(oldCartActions)) {
+    code = code.replace(oldCartActions, () => newCartActions);
+  }
+
+  const oldClearOk = `if (ok) store.clearCart();`;
+  const newClearOk = `if (ok) { SoundEffects.playRemove(); store.clearCart(); }`;
+  if (code.includes(oldClearOk)) {
+    code = code.replace(oldClearOk, () => newClearOk);
+  }
+
+  // Trigger sound when adding from EstimatorModal & completing checkout (idempotent)
   const oldEstClose = `            note: customNote,
             notes: customNote
           });
@@ -1615,6 +1681,8 @@ function run() {
     code = code.replace(oldEstClose, () => newEstClose);
   }
 
+  // Deduplicate any prior repeated playSaleComplete() lines and ensure single call on checkout success
+  code = code.replace(/(SoundEffects\.playSaleComplete\(\);\s*){2,}/g, () => 'SoundEffects.playSaleComplete();\n          ');
   const oldPaySuccess = `          this.close();
           if (this.onSuccess) {
             this.onSuccess(result.invoice);
@@ -1624,7 +1692,7 @@ function run() {
           if (this.onSuccess) {
             this.onSuccess(result.invoice);
           }`;
-  if (code.includes(oldPaySuccess)) {
+  if (code.includes(oldPaySuccess) && !code.includes('SoundEffects.playSaleComplete();\n          this.close();')) {
     code = code.replace(oldPaySuccess, () => newPaySuccess);
   }
 

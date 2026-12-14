@@ -205,11 +205,17 @@ check('P0 Security & Branding: resetAllPasswords disabled, Web3Forms key removed
 });
 
 // 9. POS Register Sound Effects & Mute Toggle
-check('POS Sound Effects: playAddToCart, playSaleComplete, toggle mute & product click wiring', () => {
-  assert.ok(bundleSrc.includes('static playAddToCart()'), 'SoundEffects.playAddToCart missing');
+check('POS Sound Effects: playAddToCart, playSaleComplete, AudioContext resume, cart hooks & no duplicates', () => {
+  assert.ok(bundleSrc.includes('static playAddToCart('), 'SoundEffects.playAddToCart missing');
   assert.ok(bundleSrc.includes('static playSaleComplete()'), 'SoundEffects.playSaleComplete missing');
+  assert.ok(bundleSrc.includes('static initUnlock()'), 'SoundEffects.initUnlock missing');
+  assert.ok(bundleSrc.includes('ctx.resume().then('), 'AudioContext suspended resume handling missing');
   assert.ok(bundleSrc.includes('SoundEffects.playAddToCart();'), 'POS product click must call playAddToCart()');
+  assert.ok(bundleSrc.includes("if (typeof SoundEffects !== 'undefined') SoundEffects.playAddToCart();"), 'Store.addToCart must trigger sound');
+  assert.ok(bundleSrc.includes('SoundEffects.playRemove();'), 'Cart decrement/remove/clear must trigger sound');
   assert.ok(bundleSrc.includes('id="btn-toggle-pos-sound"'), 'POS Cart sound mute toggle button missing');
+  const saleCompleteCount = (bundleSrc.match(/SoundEffects\.playSaleComplete\(\);/g) || []).length;
+  assert.strictEqual(saleCompleteCount, 1, `Expected 1 playSaleComplete() call, found ${saleCompleteCount}`);
 });
 
 console.log(`\n=============================================================`);
