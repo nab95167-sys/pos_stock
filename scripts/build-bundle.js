@@ -24,6 +24,7 @@ const SECURITY_MODULES = [
   'js/security/backup-service.js',
   'js/security/integration-adapter.js',
   'js/security/integrity-guard.js',
+  'js/security/server-auth-client.js',
   'js/features/print-shop-suite.js'
 ];
 
@@ -1786,6 +1787,16 @@ function run() {
       const syncToken = String((this.sheetsRepo && this.sheetsRepo.getSecurityToken && this.sheetsRepo.getSecurityToken()) || s.cloud_sync_token || '').trim();
       const hasStrongSyncToken = syncToken.length >= 32 && syncToken !== 'CPPOS_SECURE_TOKEN_2026';
 
+      // Strategy 0 (Primary on Netlify): Authenticated Server-Side Netlify Function Relay (zero Bot Token in browser!)
+      if (_SEC && _SEC.ServerAuthClient) {
+        try {
+          const nfRes = await _SEC.ServerAuthClient.sendTelegramAlert(messageHtml);
+          if (nfRes && nfRes.ok) {
+            return { success: true, channel: nfRes.channel || 'NETLIFY_SERVER_RELAY', messageId: nfRes.messageId };
+          }
+        } catch (_) {}
+      }
+
       // Strategy 1 (Highest Security): Server-Side Relay (Backend API or GAS PropertiesService — zero Bot Token in browser!)
       if (backendUrl || (gasUrl && hasStrongSyncToken)) {
         try {
@@ -2709,6 +2720,154 @@ function run() {
     `<label class="form-label">\${i18n.t('set_address_kh')} (អាសយដ្ឋានខ្មែរ)</label>`,
     () => `<label class="form-label">\${i18n.t('set_address_kh')}</label>`
   );
+
+  // ========================================================================
+  // V3.7 Netlify Server-Auth Hardening (Zero Default PINs, HttpOnly Cookie Auth,
+  // First-Time POS_SETUP_CODE Bootstrap & Server-Side Logout)
+  // ========================================================================
+
+  // 1. Remove ALL hardcoded default user PIN hashes (1234/1111/2222/3333) from seedIfEmpty()
+  const oldSeedUsers = `      if (force || !localStorage.getItem(STORAGE_KEYS.USERS)) {
+        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([
+          { id: 'usr_superadmin', username: 'superadmin', name: 'Super Admin / អភិបាលកំពូល', pin_hash: 'cc9015cae3be92d8197485724e8597449f0750bb3948ae72c6a831e9428e84c6', role: 'SUPER_ADMIN', email: 'admin@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() },
+          { id: 'usr_admin', username: 'admin', name: 'Piseth Seng / សេង ពិសិដ្ឋ', pin_hash: 'c9f87d2e743c9e6b5a50b5ba051be1999ed3b6beb98aef113d9321040b46601b', role: 'ADMIN', email: 'piseth@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() },
+          { id: 'usr_cashier', username: 'dara', name: 'Dara Keo / កែវ ដារ៉ា', pin_hash: 'f9e33b14fc06f22516da7f4ff77489f76b0067a12cb849bc17f352563a90428d', role: 'CASHIER', email: 'dara@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() },
+          { id: 'usr_stock', username: 'vibol', name: 'Vibol Chan / ចាន់ វិបុល', pin_hash: 'd26510774141c9b32436e96c582904797fb089c8b02423368dc14fa9449bb58d', role: 'STOCK_MANAGER', email: 'vibol@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() }
+        ]));
+      }`;
+  const newSeedUsers = `      if (force || !localStorage.getItem(STORAGE_KEYS.USERS)) {
+        // Security Policy: NEVER ship hardcoded default accounts or default PIN hashes.
+        // First Super Admin is created via server-side /api/auth/setup using POS_SETUP_CODE.
+        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([]));
+      }`;
+  if (code.includes(oldSeedUsers)) {
+    code = code.replace(oldSeedUsers, () => newSeedUsers);
+  }
+
+  // 1b. Remove hidden hardcoded default PIN (1234) fallback inside backup restore
+  const oldRestoreFallback = `        if (!hasSuperAdmin) {
+          const currentUsers = this.getUsers();
+          const currentSuperAdmin = currentUsers.find(u => u.role === 'SUPER_ADMIN' && u.active) || {
+            id: 'usr_superadmin',
+            username: 'superadmin',
+            name: 'Super Admin',
+            role: 'SUPER_ADMIN',
+            email: 'admin@cambodiaprintpos.kh',
+            pin_hash: 'cc9015cae3be92d8197485724e8597449f0750bb3948ae72c6a831e9428e84c6',
+            active: true
+          };
+          finalUsers.unshift(currentSuperAdmin);
+        }`;
+  const newRestoreFallback = `        if (!hasSuperAdmin) {
+          const currentUsers = this.getUsers();
+          const currentSuperAdmin = currentUsers.find(u => u && u.role === 'SUPER_ADMIN' && u.active !== false);
+          if (currentSuperAdmin) {
+            finalUsers.unshift(currentSuperAdmin);
+          } else {
+            return { success: false, message: 'Backup rejected: at least one active Super Admin account is required.' };
+          }
+        }`;
+  if (code.includes(oldRestoreFallback)) {
+    code = code.replace(oldRestoreFallback, () => newRestoreFallback);
+  }
+
+  // 2. Wire ServerAuthClient into submitLogin (server-first auth; never bypass server rejection)
+  const oldSubmitUserLookup = `      const users = store.users;
+      let authenticatedUser = null;
+
+      // 1. Look for user strictly matching entered username, email, or user ID`;
+  const newSubmitUserLookup = `      const users = store.users;
+      let authenticatedUser = null;
+
+      // 0. Server-Side Authentication (Netlify Functions HttpOnly Signed Cookie)
+      if (_SEC && _SEC.ServerAuthClient) {
+        const srvRes = await _SEC.ServerAuthClient.login(enteredUsername, enteredPassword);
+        if (srvRes && !srvRes.serverUnavailable) {
+          if (srvRes.ok && srvRes.user) {
+            authenticatedUser = srvRes.user;
+            // Sync public user profile metadata locally (never stores password hashes)
+            const idx = store.users.findIndex(u => u.id === srvRes.user.id || (u.username && u.username.toLowerCase() === srvRes.user.username.toLowerCase()));
+            if (idx === -1) store.users.push({ ...srvRes.user });
+            else store.users[idx] = { ...store.users[idx], ...srvRes.user };
+          } else {
+            if (errorAlert) {
+              errorAlert.textContent = '⚠️ ' + (srvRes.error || (isKh ? 'ឈ្មោះគណនី ឬ ពាក្យសម្ងាត់មិនត្រឹមត្រូវ!' : 'Invalid username or password!'));
+              errorAlert.style.display = 'block';
+            }
+            triggerErrorShake();
+            return;
+          }
+        }
+      }
+
+      // 1. Look for user strictly matching entered username, email, or user ID (only when offline / no server auth)`;
+  if (code.includes(oldSubmitUserLookup) && !code.includes('ServerAuthClient.login(')) {
+    code = code.replace(oldSubmitUserLookup, () => newSubmitUserLookup);
+  }
+
+  const oldTargetUserGuard = `      if (targetUser) {`;
+  const newTargetUserGuard = `      if (!authenticatedUser && targetUser) {`;
+  if (code.includes(oldTargetUserGuard) && !code.includes('if (!authenticatedUser && targetUser)')) {
+    code = code.replace(oldTargetUserGuard, () => newTargetUserGuard);
+  }
+
+  // 3. Clear server-side HttpOnly cookie on logout
+  const oldLockCallInLogout = `      this.lockTerminal();
+      return true;
+    }`;
+  const newLockCallInLogout = `      if (_SEC && _SEC.ServerAuthClient) { _SEC.ServerAuthClient.logout().catch(() => {}); }
+      this.lockTerminal();
+      return true;
+    }`;
+  if (code.includes(oldLockCallInLogout) && !code.includes('ServerAuthClient.logout()')) {
+    code = code.replace(oldLockCallInLogout, () => newLockCallInLogout);
+  }
+
+  // 4. Auto-check /api/auth/status on Login screen load -> show First Super Admin Setup modal if uninitialized
+  const oldLoginFormSubmit = `    if (loginForm) {
+      loginForm.onsubmit = (e) => {
+        e.preventDefault();
+        submitLogin();
+      };
+    }`;
+  const newLoginFormSubmit = `    if (loginForm) {
+      loginForm.onsubmit = (e) => {
+        e.preventDefault();
+        submitLogin();
+      };
+    }
+
+    // Bootstrap check against Netlify Server-Auth (/api/auth/status)
+    if (_SEC && _SEC.ServerAuthClient) {
+      _SEC.ServerAuthClient.getStatus().then(async (st) => {
+        if (!st || !st.serverAuth) return;
+        if (st.authenticated && st.user) {
+          await SessionSecurity.createSession(st.user);
+          await store.setCurrentUser(st.user);
+          AuthService.isLocked = false;
+          if (loginOverlay) {
+            loginOverlay.classList.remove('active');
+            loginOverlay.style.display = 'none';
+          }
+          app.startSession(st.user);
+        } else if (st.configured && !st.initialized) {
+          _SEC.ServerAuthClient.showFirstSetupModal(async (createdUser) => {
+            if (!createdUser) return;
+            await SessionSecurity.createSession(createdUser);
+            await store.setCurrentUser(createdUser);
+            AuthService.isLocked = false;
+            if (loginOverlay) {
+              loginOverlay.classList.remove('active');
+              loginOverlay.style.display = 'none';
+            }
+            app.startSession(createdUser);
+          });
+        }
+      }).catch(() => {});
+    }`;
+  if (code.includes(oldLoginFormSubmit) && !code.includes('ServerAuthClient.getStatus()')) {
+    code = code.replace(oldLoginFormSubmit, () => newLoginFormSubmit);
+  }
 
   // Fix minor stray parentheses on empty-cart VAT display
   code = code.replace(/\+\$\(\$\{Number\(totals\.tax_usd \|\| 0\)\.toFixed\(2\)\}\)/g, () => '+$${Number(totals.tax_usd || 0).toFixed(2)}');

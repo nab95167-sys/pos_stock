@@ -1,0 +1,283 @@
+/**
+ * Cambodia Print & Frame Pro POS — Netlify Server-Auth & Production Build Security Tests
+ *
+ * Tests:
+ * 1. Fails closed when POS_SESSION_SECRET is missing or < 32 chars
+ * 2. One-time Super Admin bootstrap (/api/auth/setup): rejects wrong POS_SETUP_CODE,
+ *    rejects weak/default PINs (1234), creates first Super Admin with scrypt hash & HttpOnly cookie,
+ *    and permanently rejects 2nd bootstrap with 409 Conflict
+ * 3. Login (/api/auth/login): verifies scrypt hash, enforces brute-force lockout (429 after 5 failures),
+ *    sets HttpOnly; Secure; SameSite=Strict cookie
+ * 4. Session tampering rejection (/api/auth/status) and logout cookie clearing (/api/auth/logout)
+ * 5. Staff RBAC (/api/auth/users): blocks unauthenticated (401), blocks Cashier (403),
+ *    allows Super Admin to create Cashier, blocks deleting/demoting last Super Admin (409)
+ * 6. Server-side Telegram relay (/api/notify/telegram): blocks unauthenticated (401),
+ *    fails cleanly when env vars unset (503)
+ * 7. Production build audit: zero default PIN hashes, zero real secrets/tokens in code/README/config,
+ *    and zero .map source map files or sourceMappingURL comments in dist/
+ */
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const ROOT = path.resolve(__dirname, '..');
+const TMP_STORE = path.join(os.tmpdir(), `pos-auth-test-${process.pid}-${Date.now()}.json`);
+
+// Isolate env for deterministic local testing
+const ORIG_ENV = { ...process.env };
+process.env.POS_USERS_STORE_FILE = TMP_STORE;
+process.env.POS_SESSION_SECRET = crypto.randomBytes(48).toString('base64url');
+process.env.POS_SETUP_CODE = 'SETUP-TEST-CODE-9941-XYZ';
+delete process.env.TELEGRAM_BOT_TOKEN;
+delete process.env.TELEGRAM_CHAT_ID;
+
+const authStatus = require(path.join(ROOT, 'netlify/functions/auth-status.js'));
+const authSetup = require(path.join(ROOT, 'netlify/functions/auth-setup.js'));
+const authLogin = require(path.join(ROOT, 'netlify/functions/auth-login.js'));
+const authLogout = require(path.join(ROOT, 'netlify/functions/auth-logout.js'));
+const authUsers = require(path.join(ROOT, 'netlify/functions/auth-users.js'));
+const notifyTelegram = require(path.join(ROOT, 'netlify/functions/notify-telegram.js'));
+
+function makeEvent(method, body = null, { cookie = '', host = 'cambodia-print-pos.netlify.app', origin = 'https://cambodia-print-pos.netlify.app', proto = 'https' } = {}) {
+  const headers = {
+    host,
+    'x-forwarded-proto': proto
+  };
+  if (origin) headers.origin = origin;
+  if (cookie) headers.cookie = cookie;
+  return {
+    httpMethod: method,
+    headers,
+    body: body !== null ? JSON.stringify(body) : null,
+    isBase64Encoded: false
+  };
+}
+
+function extractCookiePair(setCookieHeader) {
+  assert.ok(setCookieHeader && typeof setCookieHeader === 'string', 'Expected Set-Cookie header');
+  return setCookieHeader.split(';')[0];
+}
+
+const results = [];
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push({ name, passed: true });
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    results.push({ name, passed: false, err });
+    console.error(`  FAIL  ${name}\n        -> ${err.message}`);
+  }
+}
+
+async function run() {
+  console.log('\n=== NETLIFY SERVER-AUTH & DEPLOY SECURITY SUITE ===');
+
+  let superAdminCookie = '';
+  let superAdminId = '';
+  let cashierCookie = '';
+
+  await test('1. Fails closed when POS_SESSION_SECRET is missing or weak (< 32 chars)', async () => {
+    const saved = process.env.POS_SESSION_SECRET;
+    process.env.POS_SESSION_SECRET = 'short-weak-secret';
+    try {
+      const st = await authStatus.handler(makeEvent('GET'));
+      const data = JSON.parse(st.body);
+      assert.strictEqual(st.statusCode, 200);
+      assert.strictEqual(data.configured, false);
+      assert.strictEqual(data.authenticated, false);
+
+      const loginRes = await authLogin.handler(makeEvent('POST', { username: 'owner', password: 'StrongPassword#2026' }));
+      assert.strictEqual(loginRes.statusCode, 503);
+    } finally {
+      process.env.POS_SESSION_SECRET = saved;
+    }
+  });
+
+  await test('2. One-time Super Admin setup rejects bad POS_SETUP_CODE, rejects weak PIN 1234, succeeds once, then locks (409)', async () => {
+    // Initially uninitialized
+    const st0 = JSON.parse((await authStatus.handler(makeEvent('GET'))).body);
+    assert.strictEqual(st0.configured, true);
+    assert.strictEqual(st0.initialized, false);
+
+    // Wrong setup code -> 403
+    const badCode = await authSetup.handler(makeEvent('POST', {
+      setupCode: 'WRONG-CODE-123456',
+      username: 'owner_pos',
+      name: 'Shop Owner',
+      password: 'OwnerStrong#2026'
+    }));
+    assert.strictEqual(badCode.statusCode, 403);
+
+    // Weak default PIN 1234 -> 400
+    const weakPin = await authSetup.handler(makeEvent('POST', {
+      setupCode: process.env.POS_SETUP_CODE,
+      username: 'owner_pos',
+      name: 'Shop Owner',
+      password: '1234'
+    }));
+    assert.strictEqual(weakPin.statusCode, 400);
+
+    // Valid setup -> 201 + HttpOnly; Secure; SameSite=Strict cookie
+    const okSetup = await authSetup.handler(makeEvent('POST', {
+      setupCode: process.env.POS_SETUP_CODE,
+      username: 'owner_pos',
+      name: 'Shop Owner',
+      password: 'OwnerStrong#2026'
+    }));
+    assert.strictEqual(okSetup.statusCode, 201);
+    const setCookie = okSetup.headers['Set-Cookie'];
+    assert.ok(setCookie.includes('HttpOnly'), 'Cookie must be HttpOnly');
+    assert.ok(setCookie.includes('Secure'), 'Cookie must be Secure on HTTPS');
+    assert.ok(setCookie.includes('SameSite=Strict'), 'Cookie must be SameSite=Strict');
+    superAdminCookie = extractCookiePair(setCookie);
+    const setupBody = JSON.parse(okSetup.body);
+    assert.strictEqual(setupBody.user.role, 'SUPER_ADMIN');
+    assert.strictEqual(setupBody.user.password_hash, undefined, 'Must never expose password_hash');
+    superAdminId = setupBody.user.id;
+
+    // Second setup attempt -> permanently locked (409 Conflict)
+    const secondSetup = await authSetup.handler(makeEvent('POST', {
+      setupCode: process.env.POS_SETUP_CODE,
+      username: 'attacker_sa',
+      name: 'Attacker',
+      password: 'AttackerStrong#2026'
+    }));
+    assert.strictEqual(secondSetup.statusCode, 409);
+  });
+
+  await test('3. Session verification accepts valid cookie, rejects tampered cookie, and logout clears cookie', async () => {
+    const okStatus = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: superAdminCookie }))).body);
+    assert.strictEqual(okStatus.initialized, true);
+    assert.strictEqual(okStatus.authenticated, true);
+    assert.strictEqual(okStatus.user.username, 'owner_pos');
+
+    // Tamper signature -> unauthenticated
+    const tamperedCookie = superAdminCookie.slice(0, -4) + 'AAAA';
+    const badStatus = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: tamperedCookie }))).body);
+    assert.strictEqual(badStatus.authenticated, false);
+    assert.strictEqual(badStatus.user, null);
+
+    // Logout clears cookie with Max-Age=0
+    const logoutRes = await authLogout.handler(makeEvent('POST', {}, { cookie: superAdminCookie }));
+    assert.strictEqual(logoutRes.statusCode, 200);
+    assert.ok(logoutRes.headers['Set-Cookie'].includes('Max-Age=0'));
+  });
+
+  await test('4. Login verifies scrypt hash and enforces lockout (429) after 5 failed attempts', async () => {
+    for (let i = 0; i < 4; i++) {
+      const fail = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'WrongPassword#99' }));
+      assert.strictEqual(fail.statusCode, 401);
+    }
+    const fifth = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'WrongPassword#99' }));
+    assert.strictEqual(fifth.statusCode, 429, '5th failure must trigger lockout (429)');
+    assert.ok(fifth.headers['Retry-After'], 'Lockout must include Retry-After header');
+
+    // Even correct password is blocked during lockout
+    const blocked = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'OwnerStrong#2026' }));
+    assert.strictEqual(blocked.statusCode, 429);
+  });
+
+  await test('5. Server-side RBAC on /api/auth/users: blocks unauth (401), blocks Cashier (403), protects last Super Admin (409)', async () => {
+    // Unauthenticated -> 401
+    const unauth = await authUsers.handler(makeEvent('GET'));
+    assert.strictEqual(unauth.statusCode, 401);
+
+    // Super Admin creates Cashier
+    const createCashier = await authUsers.handler(makeEvent('POST', {
+      username: 'cashier_sokha',
+      name: 'Sokha Cashier',
+      role: 'CASHIER',
+      password: 'CashierStrong#2026'
+    }, { cookie: superAdminCookie }));
+    assert.strictEqual(createCashier.statusCode, 201);
+
+    // Super Admin CANNOT delete or demote the last active Super Admin -> 409
+    const delLast = await authUsers.handler(makeEvent('DELETE', { id: superAdminId }, { cookie: superAdminCookie }));
+    assert.strictEqual(delLast.statusCode, 409);
+
+    const demoteLast = await authUsers.handler(makeEvent('POST', {
+      id: superAdminId,
+      role: 'CASHIER'
+    }, { cookie: superAdminCookie }));
+    assert.strictEqual(demoteLast.statusCode, 409);
+
+    // Cashier logs in and is blocked (403) from /api/auth/users
+    const cLogin = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'CashierStrong#2026' }));
+    assert.strictEqual(cLogin.statusCode, 200);
+    cashierCookie = extractCookiePair(cLogin.headers['Set-Cookie']);
+
+    const cUsers = await authUsers.handler(makeEvent('GET', null, { cookie: cashierCookie }));
+    assert.strictEqual(cUsers.statusCode, 403);
+  });
+
+  await test('6. Server-side Telegram relay blocks unauth (401) and fails cleanly (503) when env vars unset', async () => {
+    const unauth = await notifyTelegram.handler(makeEvent('POST', { message_html: '<b>Test</b>' }));
+    assert.strictEqual(unauth.statusCode, 401);
+
+    const noEnv = await notifyTelegram.handler(makeEvent('POST', { message_html: '<b>Test</b>' }, { cookie: cashierCookie }));
+    assert.strictEqual(noEnv.statusCode, 503);
+    assert.strictEqual(JSON.parse(noEnv.body).disabled, true);
+  });
+
+  await test('7. Zero default PINs, zero hardcoded secrets/Telegram tokens, and zero .map source maps in production build', async () => {
+    const bundle = fs.readFileSync(path.join(ROOT, 'js/pos-bundle.js'), 'utf8');
+    // Old hardcoded SHA-256 hashes of 1234, 1111, 2222, 3333 must be completely gone
+    assert.ok(!bundle.includes('cc9015cae3be92d8197485724e8597449f0750bb3948ae72c6a831e9428e84c6'), 'Hardcoded superadmin 1234 hash must be removed');
+    assert.ok(!bundle.includes('c9f87d2e743c9e6b5a50b5ba051be1999ed3b6beb98aef113d9321040b46601b'), 'Hardcoded admin 1111 hash must be removed');
+    assert.ok(!bundle.includes('f9e33b14fc06f22516da7f4ff77489f76b0067a12cb849bc17f352563a90428d'), 'Hardcoded cashier 2222 hash must be removed');
+    assert.ok(!bundle.includes('d26510774141c9b32436e96c582904797fb089c8b02423368dc14fa9449bb58d'), 'Hardcoded stock 3333 hash must be removed');
+    assert.ok(!/bot\d{8,}:[A-Za-z0-9_-]{20,}/.test(bundle), 'No real Telegram bot token may exist in bundle');
+
+    const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    assert.ok(!readme.includes('Default PIN'), 'Default PIN table must be removed from README.md');
+    assert.ok(!readme.includes('PIN `1234`'), 'Default PIN 1234 must be removed from README.md');
+
+    const gasReadme = fs.readFileSync(path.join(ROOT, 'apps-script/README.md'), 'utf8');
+    assert.ok(!gasReadme.includes('PIN `1234`'), 'Default PIN 1234 must be removed from apps-script/README.md');
+
+    const netlifyToml = fs.readFileSync(path.join(ROOT, 'netlify.toml'), 'utf8');
+    assert.ok(netlifyToml.includes('/api/auth/*'), 'netlify.toml must route /api/auth/* to Netlify Functions');
+    assert.ok(netlifyToml.includes('/api/notify/*'), 'netlify.toml must route /api/notify/* to Netlify Functions');
+
+    const distDir = path.join(ROOT, 'dist');
+    if (fs.existsSync(distDir)) {
+      const scanMaps = (dir) => {
+        for (const entry of fs.readdirSync(dir)) {
+          const full = path.join(dir, entry);
+          if (fs.statSync(full).isDirectory()) scanMaps(full);
+          else {
+            assert.ok(!/\.map$/i.test(entry), `Source map found in dist/: ${full}`);
+            if (/\.(js|css)$/i.test(entry)) {
+              const content = fs.readFileSync(full, 'utf8');
+              assert.ok(!/sourceMappingURL=/i.test(content), `sourceMappingURL found in dist/: ${full}`);
+            }
+          }
+        }
+      };
+      scanMaps(distDir);
+    }
+  });
+
+  // Clean up temporary test store & restore env
+  try { if (fs.existsSync(TMP_STORE)) fs.unlinkSync(TMP_STORE); } catch (_) {}
+  Object.assign(process.env, ORIG_ENV);
+
+  const passed = results.filter(r => r.passed).length;
+  const failed = results.filter(r => !r.passed).length;
+  console.log(`\n=============================================================`);
+  console.log(`  SERVER-AUTH SECURITY SUITE: ${passed}/${results.length} PASSED (${failed} FAILED)`);
+  console.log(`=============================================================\n`);
+  if (failed > 0) process.exit(1);
+  process.exit(0);
+}
+
+run().catch(err => {
+  try { if (fs.existsSync(TMP_STORE)) fs.unlinkSync(TMP_STORE); } catch (_) {}
+  console.error(err);
+  process.exit(1);
+});

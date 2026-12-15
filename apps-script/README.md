@@ -70,7 +70,7 @@ In the Apps Script editor, copy the contents of the local files in this folder:
    - Click **Deploy** and copy the **Web app URL** (`https://script.google.com/macros/s/.../exec`).
 
 ### Step 5: Connect in the POS Application
-1. In the POS application, log in with an Admin or Super Admin account (PIN `1234` or `1111`).
+1. In the POS application, sign in with your Super Admin or Admin account created during first-time setup.
 2. Go to **Settings** > **Cloud Sync**.
 3. Paste your **Google Apps Script Web App URL** into the URL input field.
 4. Set **Synchronization Mode** to **Google Sheets Synced (Continuous real-time mirror)**.

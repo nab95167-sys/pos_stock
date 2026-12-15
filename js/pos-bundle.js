@@ -2634,6 +2634,188 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
+/* --- Module: js/security/server-auth-client.js --- */
+/**
+ * Cambodia Print & Frame Pro POS — Netlify Server-Auth Frontend Client
+ *
+ * Talks to same-origin Netlify Functions (/api/auth/* and /api/notify/telegram)
+ * using HttpOnly, Secure, SameSite=Strict session cookies.
+ * Zero default PINs and zero Telegram tokens stored in browser storage.
+ */
+(function (root) {
+  'use strict';
+
+  class ServerAuthClient {
+    static _statusCache = null;
+
+    static async _fetchJson(url, options = {}) {
+      const resp = await fetch(url, {
+        credentials: 'same-origin',
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(options.headers || {})
+        }
+      });
+      const text = await resp.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : {}; } catch (_) { data = null; }
+      return { status: resp.status, ok: resp.ok, data };
+    }
+
+    static async getStatus() {
+      try {
+        const res = await this._fetchJson('/api/auth/status', { method: 'GET' });
+        if (res.data && res.data.serverAuth === true) {
+          this._statusCache = res.data;
+          return res.data;
+        }
+      } catch (_) {}
+      return { ok: false, serverAuth: false, configured: false, initialized: false, authenticated: false, user: null };
+    }
+
+    static async setupFirstSuperAdmin({ setupCode, username, name, email = '', password }) {
+      const res = await this._fetchJson('/api/auth/setup', {
+        method: 'POST',
+        body: JSON.stringify({ setupCode, username, name, email, password })
+      });
+      if (res.ok && res.data && res.data.ok) {
+        this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+        return { ok: true, user: res.data.user, message: res.data.message };
+      }
+      return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Super Admin setup failed.' };
+    }
+
+    static async login(username, password) {
+      try {
+        const res = await this._fetchJson('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ username, password })
+        });
+        if (!res.data || (res.status === 404)) {
+          return { serverUnavailable: true };
+        }
+        if (res.ok && res.data.ok && res.data.user) {
+          this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+          return { ok: true, user: res.data.user };
+        }
+        return {
+          ok: false,
+          status: res.status,
+          code: res.data.code || 'INVALID_CREDENTIALS',
+          remainingSeconds: res.data.remainingSeconds || 0,
+          error: res.data.error || 'Invalid username or password.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
+    static async logout() {
+      try {
+        await this._fetchJson('/api/auth/logout', { method: 'POST', body: '{}' });
+      } catch (_) {}
+      this._statusCache = null;
+    }
+
+    static async sendTelegramAlert(messageHtml) {
+      try {
+        const res = await this._fetchJson('/api/notify/telegram', {
+          method: 'POST',
+          body: JSON.stringify({ message_html: messageHtml })
+        });
+        if (res.ok && res.data && res.data.ok) {
+          return { ok: true, channel: res.data.channel || 'NETLIFY_SERVER_RELAY', messageId: res.data.messageId };
+        }
+        if (res.status === 404) return { ok: false, unavailable: true };
+        return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Telegram server relay failed.' };
+      } catch (_) {
+        return { ok: false, unavailable: true };
+      }
+    }
+
+    /**
+     * Render one-time First Super Admin Setup UI inside the Login screen when serverAuth is enabled
+     * and no Super Admin has been bootstrapped yet.
+     */
+    static showFirstSetupModal(onCreated) {
+      if (typeof document === 'undefined' || !document.body) return;
+      const existing = document.getElementById('pos-first-setup-overlay');
+      if (existing) existing.remove();
+
+      const overlay = document.createElement('div');
+      overlay.id = 'pos-first-setup-overlay';
+      overlay.className = 'modal-overlay active';
+      overlay.style.zIndex = '3000';
+      overlay.innerHTML = `
+        <div class="ui-modal-dialog" role="dialog" aria-modal="true" style="max-width: 460px;">
+          <div class="ui-modal-header">
+            <div class="ui-modal-icon-badge">🔐</div>
+            <div class="ui-modal-title-wrap">
+              <div class="ui-modal-title">First-Time Super Admin Setup</div>
+              <div class="ui-modal-subtitle">Enter your Netlify POS_SETUP_CODE to create the initial owner account.</div>
+            </div>
+          </div>
+          <form id="pos-first-setup-form" class="ui-modal-body" autocomplete="off">
+            <div id="pos-setup-error" class="ui-modal-error" style="display: none;"></div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-code-input">One-Time Setup Code (POS_SETUP_CODE)</label>
+              <input type="password" id="setup-code-input" class="form-input font-mono" required minlength="12" placeholder="Paste POS_SETUP_CODE from Netlify">
+            </div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-username-input">Super Admin Username</label>
+              <input type="text" id="setup-username-input" class="form-input" required minlength="3" maxlength="32" placeholder="e.g. owner_pos">
+            </div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-name-input">Full Name</label>
+              <input type="text" id="setup-name-input" class="form-input" required maxlength="80" placeholder="e.g. Shop Owner">
+            </div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-password-input">Strong Password (min 8 characters)</label>
+              <input type="password" id="setup-password-input" class="form-input" required minlength="8" maxlength="128" placeholder="At least 8 characters (no weak PINs)">
+            </div>
+            <div class="ui-modal-footer" style="padding: 12px 0 0; background: transparent; border-top: none;">
+              <button type="submit" id="btn-submit-first-setup" class="btn btn-primary w-full font-bold">Create Super Admin &amp; Sign In</button>
+            </div>
+          </form>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const form = overlay.querySelector('#pos-first-setup-form');
+      const errBox = overlay.querySelector('#pos-setup-error');
+      const submitBtn = overlay.querySelector('#btn-submit-first-setup');
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (errBox) errBox.style.display = 'none';
+        if (submitBtn) submitBtn.disabled = true;
+        const res = await ServerAuthClient.setupFirstSuperAdmin({
+          setupCode: overlay.querySelector('#setup-code-input').value.trim(),
+          username: overlay.querySelector('#setup-username-input').value.trim(),
+          name: overlay.querySelector('#setup-name-input').value.trim(),
+          password: overlay.querySelector('#setup-password-input').value
+        });
+        if (submitBtn) submitBtn.disabled = false;
+        if (!res.ok) {
+          if (errBox) {
+            errBox.textContent = res.error;
+            errBox.style.display = 'block';
+          }
+          return;
+        }
+        overlay.remove();
+        if (typeof onCreated === 'function') onCreated(res.user);
+      };
+    }
+  }
+
+  root.POS_SECURITY = root.POS_SECURITY || {};
+  root.POS_SECURITY.ServerAuthClient = ServerAuthClient;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { ServerAuthClient };
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);
+
 /* --- Module: js/features/print-shop-suite.js --- */
 /**
  * Cambodia Print & Frame Pro POS — Commercial Print & Frame Shop Feature Suite
@@ -3585,6 +3767,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
+
+
 
 
 
@@ -5906,12 +6091,9 @@
       }
 
       if (force || !localStorage.getItem(STORAGE_KEYS.USERS)) {
-        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([
-          { id: 'usr_superadmin', username: 'superadmin', name: 'Super Admin / អភិបាលកំពូល', pin_hash: 'cc9015cae3be92d8197485724e8597449f0750bb3948ae72c6a831e9428e84c6', role: 'SUPER_ADMIN', email: 'admin@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() },
-          { id: 'usr_admin', username: 'admin', name: 'Piseth Seng / សេង ពិសិដ្ឋ', pin_hash: 'c9f87d2e743c9e6b5a50b5ba051be1999ed3b6beb98aef113d9321040b46601b', role: 'ADMIN', email: 'piseth@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() },
-          { id: 'usr_cashier', username: 'dara', name: 'Dara Keo / កែវ ដារ៉ា', pin_hash: 'f9e33b14fc06f22516da7f4ff77489f76b0067a12cb849bc17f352563a90428d', role: 'CASHIER', email: 'dara@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() },
-          { id: 'usr_stock', username: 'vibol', name: 'Vibol Chan / ចាន់ វិបុល', pin_hash: 'd26510774141c9b32436e96c582904797fb089c8b02423368dc14fa9449bb58d', role: 'STOCK_MANAGER', email: 'vibol@cambodiaprintpos.kh', active: true, created_at: new Date().toISOString() }
-        ]));
+        // Security Policy: NEVER ship hardcoded default accounts or default PIN hashes.
+        // First Super Admin is created via server-side /api/auth/setup using POS_SETUP_CODE.
+        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([]));
       }
 
       if (force || !localStorage.getItem(STORAGE_KEYS.CATEGORIES)) {
@@ -6101,16 +6283,12 @@
         let finalUsers = [...dump.users];
         if (!hasSuperAdmin) {
           const currentUsers = this.getUsers();
-          const currentSuperAdmin = currentUsers.find(u => u.role === 'SUPER_ADMIN' && u.active) || {
-            id: 'usr_superadmin',
-            username: 'superadmin',
-            name: 'Super Admin',
-            role: 'SUPER_ADMIN',
-            email: 'admin@cambodiaprintpos.kh',
-            pin_hash: 'cc9015cae3be92d8197485724e8597449f0750bb3948ae72c6a831e9428e84c6',
-            active: true
-          };
-          finalUsers.unshift(currentSuperAdmin);
+          const currentSuperAdmin = currentUsers.find(u => u && u.role === 'SUPER_ADMIN' && u.active !== false);
+          if (currentSuperAdmin) {
+            finalUsers.unshift(currentSuperAdmin);
+          } else {
+            return { success: false, message: 'Backup rejected: at least one active Super Admin account is required.' };
+          }
         }
         this.saveUsers(finalUsers);
       }
@@ -6577,6 +6755,7 @@
         });
         if (!ok) return false;
       }
+      if (_SEC && _SEC.ServerAuthClient) { _SEC.ServerAuthClient.logout().catch(() => {}); }
       this.lockTerminal();
       return true;
     }
@@ -8921,6 +9100,16 @@
       const gasUrl = String(s.google_apps_script_url || '').trim();
       const syncToken = String((this.sheetsRepo && this.sheetsRepo.getSecurityToken && this.sheetsRepo.getSecurityToken()) || s.cloud_sync_token || '').trim();
       const hasStrongSyncToken = syncToken.length >= 32 && syncToken !== 'CPPOS_SECURE_TOKEN_2026';
+
+      // Strategy 0 (Primary on Netlify): Authenticated Server-Side Netlify Function Relay (zero Bot Token in browser!)
+      if (_SEC && _SEC.ServerAuthClient) {
+        try {
+          const nfRes = await _SEC.ServerAuthClient.sendTelegramAlert(messageHtml);
+          if (nfRes && nfRes.ok) {
+            return { success: true, channel: nfRes.channel || 'NETLIFY_SERVER_RELAY', messageId: nfRes.messageId };
+          }
+        } catch (_) {}
+      }
 
       // Strategy 1 (Highest Security): Server-Side Relay (Backend API or GAS PropertiesService — zero Bot Token in browser!)
       if (backendUrl || (gasUrl && hasStrongSyncToken)) {
@@ -21530,7 +21719,28 @@
       const users = store.users;
       let authenticatedUser = null;
 
-      // 1. Look for user strictly matching entered username, email, or user ID
+      // 0. Server-Side Authentication (Netlify Functions HttpOnly Signed Cookie)
+      if (_SEC && _SEC.ServerAuthClient) {
+        const srvRes = await _SEC.ServerAuthClient.login(enteredUsername, enteredPassword);
+        if (srvRes && !srvRes.serverUnavailable) {
+          if (srvRes.ok && srvRes.user) {
+            authenticatedUser = srvRes.user;
+            // Sync public user profile metadata locally (never stores password hashes)
+            const idx = store.users.findIndex(u => u.id === srvRes.user.id || (u.username && u.username.toLowerCase() === srvRes.user.username.toLowerCase()));
+            if (idx === -1) store.users.push({ ...srvRes.user });
+            else store.users[idx] = { ...store.users[idx], ...srvRes.user };
+          } else {
+            if (errorAlert) {
+              errorAlert.textContent = '⚠️ ' + (srvRes.error || (isKh ? 'ឈ្មោះគណនី ឬ ពាក្យសម្ងាត់មិនត្រឹមត្រូវ!' : 'Invalid username or password!'));
+              errorAlert.style.display = 'block';
+            }
+            triggerErrorShake();
+            return;
+          }
+        }
+      }
+
+      // 1. Look for user strictly matching entered username, email, or user ID (only when offline / no server auth)
       const query = enteredUsername.toLowerCase();
       let targetUser = users.find(u => u.active !== false && (
         (u.username && u.username.toLowerCase() === query) ||
@@ -21554,7 +21764,7 @@
         }
       }
 
-      if (targetUser) {
+      if (!authenticatedUser && targetUser) {
         const stored = targetUser.pin_hash;
         let check = { valid: false, needsMigration: false };
         if (stored) {
@@ -21644,6 +21854,35 @@
         e.preventDefault();
         submitLogin();
       };
+    }
+
+    // Bootstrap check against Netlify Server-Auth (/api/auth/status)
+    if (_SEC && _SEC.ServerAuthClient) {
+      _SEC.ServerAuthClient.getStatus().then(async (st) => {
+        if (!st || !st.serverAuth) return;
+        if (st.authenticated && st.user) {
+          await SessionSecurity.createSession(st.user);
+          await store.setCurrentUser(st.user);
+          AuthService.isLocked = false;
+          if (loginOverlay) {
+            loginOverlay.classList.remove('active');
+            loginOverlay.style.display = 'none';
+          }
+          app.startSession(st.user);
+        } else if (st.configured && !st.initialized) {
+          _SEC.ServerAuthClient.showFirstSetupModal(async (createdUser) => {
+            if (!createdUser) return;
+            await SessionSecurity.createSession(createdUser);
+            await store.setCurrentUser(createdUser);
+            AuthService.isLocked = false;
+            if (loginOverlay) {
+              loginOverlay.classList.remove('active');
+              loginOverlay.style.display = 'none';
+            }
+            app.startSession(createdUser);
+          });
+        }
+      }).catch(() => {});
     }
 
     // ------------------------------------------------------------------------

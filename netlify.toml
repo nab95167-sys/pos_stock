@@ -5,17 +5,21 @@
 # ==============================================================================
 
 [build]
-  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node scripts/build-netlify.js"
+  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node tests/server-auth.test.js && node scripts/build-netlify.js"
   publish = "dist"
 
 [build.environment]
   NODE_VERSION = "22"
 
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
 [context.production]
-  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node scripts/build-netlify.js"
+  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node tests/server-auth.test.js && node scripts/build-netlify.js"
 
 [context.deploy-preview]
-  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node scripts/build-netlify.js"
+  command = "node tests/security-regression.test.js && node tests/printshop-v3-features.test.js && node tests/server-auth.test.js && node scripts/build-netlify.js"
 
 # High-Security HTTP Headers for All Responses
 [[headers]]
@@ -42,6 +46,19 @@
   for = "/"
   [headers.values]
     Cache-Control = "no-store, no-cache, must-revalidate"
+
+# Server-Side Auth & Notification API Routes (MUST precede SPA fallback)
+[[redirects]]
+  from = "/api/auth/*"
+  to = "/.netlify/functions/auth-:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/notify/*"
+  to = "/.netlify/functions/notify-:splat"
+  status = 200
+  force = true
 
 # SPA Fallback Routing
 [[redirects]]

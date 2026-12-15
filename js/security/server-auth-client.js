@@ -1,0 +1,180 @@
+/**
+ * Cambodia Print & Frame Pro POS — Netlify Server-Auth Frontend Client
+ *
+ * Talks to same-origin Netlify Functions (/api/auth/* and /api/notify/telegram)
+ * using HttpOnly, Secure, SameSite=Strict session cookies.
+ * Zero default PINs and zero Telegram tokens stored in browser storage.
+ */
+(function (root) {
+  'use strict';
+
+  class ServerAuthClient {
+    static _statusCache = null;
+
+    static async _fetchJson(url, options = {}) {
+      const resp = await fetch(url, {
+        credentials: 'same-origin',
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(options.headers || {})
+        }
+      });
+      const text = await resp.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : {}; } catch (_) { data = null; }
+      return { status: resp.status, ok: resp.ok, data };
+    }
+
+    static async getStatus() {
+      try {
+        const res = await this._fetchJson('/api/auth/status', { method: 'GET' });
+        if (res.data && res.data.serverAuth === true) {
+          this._statusCache = res.data;
+          return res.data;
+        }
+      } catch (_) {}
+      return { ok: false, serverAuth: false, configured: false, initialized: false, authenticated: false, user: null };
+    }
+
+    static async setupFirstSuperAdmin({ setupCode, username, name, email = '', password }) {
+      const res = await this._fetchJson('/api/auth/setup', {
+        method: 'POST',
+        body: JSON.stringify({ setupCode, username, name, email, password })
+      });
+      if (res.ok && res.data && res.data.ok) {
+        this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+        return { ok: true, user: res.data.user, message: res.data.message };
+      }
+      return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Super Admin setup failed.' };
+    }
+
+    static async login(username, password) {
+      try {
+        const res = await this._fetchJson('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ username, password })
+        });
+        if (!res.data || (res.status === 404)) {
+          return { serverUnavailable: true };
+        }
+        if (res.ok && res.data.ok && res.data.user) {
+          this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+          return { ok: true, user: res.data.user };
+        }
+        return {
+          ok: false,
+          status: res.status,
+          code: res.data.code || 'INVALID_CREDENTIALS',
+          remainingSeconds: res.data.remainingSeconds || 0,
+          error: res.data.error || 'Invalid username or password.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
+    static async logout() {
+      try {
+        await this._fetchJson('/api/auth/logout', { method: 'POST', body: '{}' });
+      } catch (_) {}
+      this._statusCache = null;
+    }
+
+    static async sendTelegramAlert(messageHtml) {
+      try {
+        const res = await this._fetchJson('/api/notify/telegram', {
+          method: 'POST',
+          body: JSON.stringify({ message_html: messageHtml })
+        });
+        if (res.ok && res.data && res.data.ok) {
+          return { ok: true, channel: res.data.channel || 'NETLIFY_SERVER_RELAY', messageId: res.data.messageId };
+        }
+        if (res.status === 404) return { ok: false, unavailable: true };
+        return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Telegram server relay failed.' };
+      } catch (_) {
+        return { ok: false, unavailable: true };
+      }
+    }
+
+    /**
+     * Render one-time First Super Admin Setup UI inside the Login screen when serverAuth is enabled
+     * and no Super Admin has been bootstrapped yet.
+     */
+    static showFirstSetupModal(onCreated) {
+      if (typeof document === 'undefined' || !document.body) return;
+      const existing = document.getElementById('pos-first-setup-overlay');
+      if (existing) existing.remove();
+
+      const overlay = document.createElement('div');
+      overlay.id = 'pos-first-setup-overlay';
+      overlay.className = 'modal-overlay active';
+      overlay.style.zIndex = '3000';
+      overlay.innerHTML = `
+        <div class="ui-modal-dialog" role="dialog" aria-modal="true" style="max-width: 460px;">
+          <div class="ui-modal-header">
+            <div class="ui-modal-icon-badge">🔐</div>
+            <div class="ui-modal-title-wrap">
+              <div class="ui-modal-title">First-Time Super Admin Setup</div>
+              <div class="ui-modal-subtitle">Enter your Netlify POS_SETUP_CODE to create the initial owner account.</div>
+            </div>
+          </div>
+          <form id="pos-first-setup-form" class="ui-modal-body" autocomplete="off">
+            <div id="pos-setup-error" class="ui-modal-error" style="display: none;"></div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-code-input">One-Time Setup Code (POS_SETUP_CODE)</label>
+              <input type="password" id="setup-code-input" class="form-input font-mono" required minlength="12" placeholder="Paste POS_SETUP_CODE from Netlify">
+            </div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-username-input">Super Admin Username</label>
+              <input type="text" id="setup-username-input" class="form-input" required minlength="3" maxlength="32" placeholder="e.g. owner_pos">
+            </div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-name-input">Full Name</label>
+              <input type="text" id="setup-name-input" class="form-input" required maxlength="80" placeholder="e.g. Shop Owner">
+            </div>
+            <div class="form-group">
+              <label class="form-label font-bold" for="setup-password-input">Strong Password (min 8 characters)</label>
+              <input type="password" id="setup-password-input" class="form-input" required minlength="8" maxlength="128" placeholder="At least 8 characters (no weak PINs)">
+            </div>
+            <div class="ui-modal-footer" style="padding: 12px 0 0; background: transparent; border-top: none;">
+              <button type="submit" id="btn-submit-first-setup" class="btn btn-primary w-full font-bold">Create Super Admin &amp; Sign In</button>
+            </div>
+          </form>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const form = overlay.querySelector('#pos-first-setup-form');
+      const errBox = overlay.querySelector('#pos-setup-error');
+      const submitBtn = overlay.querySelector('#btn-submit-first-setup');
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (errBox) errBox.style.display = 'none';
+        if (submitBtn) submitBtn.disabled = true;
+        const res = await ServerAuthClient.setupFirstSuperAdmin({
+          setupCode: overlay.querySelector('#setup-code-input').value.trim(),
+          username: overlay.querySelector('#setup-username-input').value.trim(),
+          name: overlay.querySelector('#setup-name-input').value.trim(),
+          password: overlay.querySelector('#setup-password-input').value
+        });
+        if (submitBtn) submitBtn.disabled = false;
+        if (!res.ok) {
+          if (errBox) {
+            errBox.textContent = res.error;
+            errBox.style.display = 'block';
+          }
+          return;
+        }
+        overlay.remove();
+        if (typeof onCreated === 'function') onCreated(res.user);
+      };
+    }
+  }
+
+  root.POS_SECURITY = root.POS_SECURITY || {};
+  root.POS_SECURITY.ServerAuthClient = ServerAuthClient;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { ServerAuthClient };
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window);

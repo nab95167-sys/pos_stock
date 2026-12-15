@@ -6,10 +6,10 @@ A specialized, professional Point of Sale (POS) and inventory management web app
 
 ## Security & Access Control Highlights
 
-- **Terminal Lock Screen (Shield)**: Fullscreen frosted-glass terminal lock screen protecting unattended registers. Requires a 4-to-6-digit PIN to unlock.
-- **Inactivity Auto-Lock**: Configurable inactivity timer (`2m`, `5m`, `15m`, or `never`) that automatically locks the screen when the cashier or staff steps away.
-- **Quick Manual Lock**: Instant **🔒 Lock Terminal** button on the application header for fast counter security.
-- **Cryptographic PIN Protection**: PINs are hashed using industry-standard **SHA-256** via the browser's native Web Crypto API. Plain text PINs are never stored in plain text.
+- **Server-Side Authentication (Netlify Functions)**: Staff sign-in is verified server-side using `scrypt` password hashes with unique random salts and signed `HttpOnly; Secure; SameSite=Strict` session cookies (`POS_SESSION_SECRET`). Zero default accounts or PINs are shipped in the codebase.
+- **One-Time Super Admin Bootstrap (`POS_SETUP_CODE`)**: On first deploy, the shop owner creates the initial Super Admin account once using a secret `POS_SETUP_CODE` stored in Netlify environment variables. After creation, the setup endpoint permanently locks (`409 Conflict`).
+- **Inactivity Auto-Lock & Quick Lock**: Configurable inactivity timer (`2m`, `5m`, `15m`) plus `Ctrl + Shift + L` instant terminal lock.
+- **Server-Side Telegram Relay**: Telegram notifications dispatch through `/api/notify/telegram` using Netlify server environment variables (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) so bot tokens never enter the browser.
 - **Functional Store Authorization**: All sensitive mutations (`saveProduct`, `archiveProduct`, `saveMaterial`, `adjustStock`, `voidInvoice`, `manageUsers`, `changeSettings`, `factoryReset`) verify role permissions before mutating state.
 - **Last Super Admin Deletion Protection**: The system explicitly forbids deleting, archiving, or demoting the last active Super Admin account.
 - **Invoice Void & Restock Audit**: Authorized administrators can void accidental invoices with a mandatory audit reason, automatically returning deducted inventory back to physical stock and zeroing out debtor balances.
@@ -33,7 +33,7 @@ A specialized, professional Point of Sale (POS) and inventory management web app
 
 The system is engineered to pass this complete workflow end-to-end:
 
-1. **Login as Super Admin**: Unlock terminal using PIN `1234`.
+1. **Bootstrap & Login as Super Admin**: On first deploy, create your Super Admin account using `POS_SETUP_CODE` (see below), then sign in with your chosen credentials.
 2. **Create Category "Banner"**: Navigate to **Categories**, click **+ New Category**, enter "Banner & Vinyl" (EN) / "បដា & ផ្ទាំងផ្សាយ" (KH).
 3. **Create Material "Banner Roll"**: Navigate to **Inventory**, click **+ New Material**, enter "Banner Vinyl 500g Roll" / "ផ្ទាំងបដា Vinyl 500g", unit `m2`, stock `100`, threshold `20`.
 4. **Add Stock**: Use the **Stock In (+)** button with a mandatory audit reason.
@@ -61,11 +61,12 @@ The system is engineered to pass this complete workflow end-to-end:
 
 ---
 
-## Pre-configured Staff Accounts
+## Staff Roles & First-Time Super Admin Setup
 
-| Name | Role | Username | Default PIN | Access Privileges |
-| :--- | :--- | :--- | :--- | :--- |
-| **Super Admin** | SUPER_ADMIN | `superadmin` | `1234` | Full access, User management, Factory reset |
-| **Piseth Seng / សេង ពិសិដ្ឋ** | ADMIN | `admin` | `1111` | Operations, Inventory, Invoices, Settings, Voiding |
-| **Dara Keo / កែវ ដារ៉ា** | CASHIER | `dara` | `2222` | Dashboard, POS Register, Invoices, Debtors, Reports |
-| **Vibol Chan / ចាន់ វិបុល** | STOCK_MANAGER | `vibol` | `3333` | Dashboard, Inventory, Products, Categories, Reports |
+No default accounts or default PINs are pre-seeded in this repository.
+
+1. Set `POS_SESSION_SECRET` (32+ random chars) and `POS_SETUP_CODE` (12+ random chars) in **Netlify → Site configuration → Environment variables**.
+2. Open your deployed site — the **First-Time Super Admin Setup** screen appears automatically.
+3. Enter `POS_SETUP_CODE`, your Super Admin username, full name, and a strong password (minimum 8 characters), then submit.
+4. Remove `POS_SETUP_CODE` from Netlify environment variables after setup completes.
+5. Create additional staff accounts (**Admin**, **Manager**, **Cashier**, **Accountant**, **Inventory Staff**) from **Settings → Staff & Security**.
