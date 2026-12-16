@@ -1,9 +1,7 @@
-'use strict';
+import crypto from 'crypto';
+import core from './_lib/auth-core.js';
 
-const crypto = require('crypto');
-const core = require('./_lib/auth-core');
-
-exports.handler = async function handler(event) {
+export async function handler(event) {
   core.bindLambdaEvent(event);
   if (event.httpMethod !== 'POST') {
     return core.jsonResponse(405, { ok: false, error: 'Method not allowed' });
@@ -72,6 +70,7 @@ exports.handler = async function handler(event) {
       role: 'SUPER_ADMIN',
       password_hash: core.hashPassword(body.password),
       active: true,
+      token_version: 1,
       created_at: new Date().toISOString()
     };
 
@@ -92,9 +91,12 @@ exports.handler = async function handler(event) {
       { 'Set-Cookie': cookie }
     );
   } catch (err) {
+    console.error('[auth-setup]', err && err.name, err && err.message);
     return core.jsonResponse(err.statusCode || 500, {
       ok: false,
       error: err.statusCode ? err.message : 'Unable to complete Super Admin setup.'
     });
   }
-};
+}
+
+export default core.toWebHandler(handler);

@@ -1,9 +1,7 @@
-'use strict';
+import crypto from 'crypto';
+import core from './_lib/auth-core.js';
 
-const crypto = require('crypto');
-const core = require('./_lib/auth-core');
-
-exports.handler = async function handler(event) {
+export async function handler(event) {
   core.bindLambdaEvent(event);
   if (!core.getSessionSecret()) {
     return core.jsonResponse(503, { ok: false, error: 'Server authentication is not configured.' });
@@ -59,7 +57,6 @@ exports.handler = async function handler(event) {
     if (event.httpMethod === 'POST') {
       const body = core.parseJsonBody(event);
 
-      // Super Admin emergency action: immediately revoke ALL active sessions across all terminals
       if (String(body.action || '').toLowerCase() === 'revoke_all_sessions') {
         if (actor.role !== 'SUPER_ADMIN') {
           return core.jsonResponse(403, { ok: false, error: 'Only Super Admin can revoke all sessions.' });
@@ -68,7 +65,6 @@ exports.handler = async function handler(event) {
         return core.jsonResponse(200, { ok: true, revokedAll: true, revokedBeforeSec: revokedAt });
       }
 
-      // Admin/Super Admin explicit unlock action for any locked staff account
       if (String(body.action || '').toLowerCase() === 'unlock') {
         const targetUsername = String(body.username || '').trim().toLowerCase();
         if (!targetUsername) {
@@ -151,6 +147,7 @@ exports.handler = async function handler(event) {
         password_hash: core.hashPassword(body.password),
         max_login_attempts: newPolicy.maxAttempts,
         lockout_seconds: newPolicy.lockoutSeconds,
+        token_version: 1,
         active: true,
         created_at: new Date().toISOString()
       };
@@ -181,9 +178,12 @@ exports.handler = async function handler(event) {
 
     return core.jsonResponse(405, { ok: false, error: 'Method not allowed' });
   } catch (err) {
+    console.error('[auth-users]', err && err.name, err && err.message);
     return core.jsonResponse(err.statusCode || 500, {
       ok: false,
       error: err.statusCode ? err.message : 'Unable to manage users.'
     });
   }
-};
+}
+
+export default core.toWebHandler(handler);

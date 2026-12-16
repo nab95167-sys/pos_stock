@@ -23,6 +23,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { pathToFileURL } = require('url');
 
 const ROOT = path.resolve(__dirname, '..');
 const TMP_STORE = path.join(os.tmpdir(), `pos-auth-test-${process.pid}-${Date.now()}.json`);
@@ -35,12 +36,7 @@ process.env.POS_SETUP_CODE = 'SETUP-TEST-CODE-9941-XYZ';
 delete process.env.TELEGRAM_BOT_TOKEN;
 delete process.env.TELEGRAM_CHAT_ID;
 
-const authStatus = require(path.join(ROOT, 'netlify/functions/auth-status.js'));
-const authSetup = require(path.join(ROOT, 'netlify/functions/auth-setup.js'));
-const authLogin = require(path.join(ROOT, 'netlify/functions/auth-login.js'));
-const authLogout = require(path.join(ROOT, 'netlify/functions/auth-logout.js'));
-const authUsers = require(path.join(ROOT, 'netlify/functions/auth-users.js'));
-const notifyTelegram = require(path.join(ROOT, 'netlify/functions/notify-telegram.js'));
+let authStatus, authSetup, authLogin, authLogout, authUsers, notifyTelegram;
 
 function makeEvent(method, body = null, { cookie = '', host = 'cambodia-print-pos.netlify.app', origin = 'https://cambodia-print-pos.netlify.app', proto = 'https' } = {}) {
   const headers = {
@@ -75,6 +71,12 @@ async function test(name, fn) {
 }
 
 async function run() {
+  authStatus = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-status.mjs')).href);
+  authSetup = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-setup.mjs')).href);
+  authLogin = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-login.mjs')).href);
+  authLogout = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-logout.mjs')).href);
+  authUsers = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-users.mjs')).href);
+  notifyTelegram = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/notify-telegram.mjs')).href);
   console.log('\n=== NETLIFY SERVER-AUTH & DEPLOY SECURITY SUITE ===');
 
   let superAdminCookie = '';

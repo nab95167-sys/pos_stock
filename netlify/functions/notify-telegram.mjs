@@ -1,13 +1,6 @@
-'use strict';
+import core from './_lib/auth-core.js';
 
-const core = require('./_lib/auth-core');
-
-/**
- * Authenticated Server-Side Telegram Notification Relay
- * Reads TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID strictly from Netlify env vars.
- * Never exposes tokens to the browser or accepts client-supplied bot tokens.
- */
-exports.handler = async function handler(event) {
+export async function handler(event) {
   core.bindLambdaEvent(event);
   if (event.httpMethod !== 'POST') {
     return core.jsonResponse(405, { ok: false, error: 'Method not allowed' });
@@ -69,9 +62,12 @@ exports.handler = async function handler(event) {
       clearTimeout(timer);
     }
   } catch (err) {
+    console.error('[notify-telegram]', err && err.name, err && err.message);
     return core.jsonResponse(err.statusCode || 502, {
       ok: false,
       error: err.statusCode ? err.message : 'Telegram server relay request failed.'
     });
   }
-};
+}
+
+export default core.toWebHandler(handler);

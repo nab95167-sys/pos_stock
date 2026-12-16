@@ -1,8 +1,6 @@
-'use strict';
+import core from './_lib/auth-core.js';
 
-const core = require('./_lib/auth-core');
-
-exports.handler = async function handler(event) {
+export async function handler(event) {
   core.bindLambdaEvent(event);
   if (event.httpMethod !== 'POST') {
     return core.jsonResponse(405, { ok: false, error: 'Method not allowed' });
@@ -44,7 +42,6 @@ exports.handler = async function handler(event) {
       );
     }
 
-    // Always run scrypt verification to prevent timing-based username enumeration
     const hashToCheck = (user && user.password_hash) ? user.password_hash : core.DUMMY_HASH;
     const valid = core.verifyPassword(password, hashToCheck) && Boolean(user && user.active !== false);
 
@@ -77,9 +74,12 @@ exports.handler = async function handler(event) {
       { 'Set-Cookie': cookie }
     );
   } catch (err) {
+    console.error('[auth-login]', err && err.name, err && err.message);
     return core.jsonResponse(err.statusCode || 500, {
       ok: false,
       error: err.statusCode ? err.message : 'Unable to process login.'
     });
   }
-};
+}
+
+export default core.toWebHandler(handler);

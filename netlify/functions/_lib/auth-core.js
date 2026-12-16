@@ -361,8 +361,27 @@ function getNetlifyBlobStore() {
     if (blobs && typeof blobs.getStore === 'function') {
       return blobs.getStore({ name: STORE_BLOB_NAME, consistency: 'strong' });
     }
-  } catch (_) {}
+  } catch (e) {
+    console.error('[auth-core:blobs]', e && e.name, e && e.message);
+  }
   return null;
+}
+
+function toWebHandler(lambdaHandler) {
+  return async function netlifyV2Handler(req) {
+    const headers = {};
+    if (req && req.headers && typeof req.headers.forEach === 'function') {
+      req.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+    }
+    const method = String((req && req.method) || 'GET').toUpperCase();
+    const body = (method === 'GET' || method === 'HEAD') ? '' : await req.text();
+    const event = { httpMethod: method, headers, body, isBase64Encoded: false };
+    const res = await lambdaHandler(event);
+    return new Response(res && res.body ? res.body : '', {
+      status: (res && res.statusCode) || 200,
+      headers: (res && res.headers) || {}
+    });
+  };
 }
 
 async function storeGet(key, fallback) {
@@ -574,6 +593,7 @@ module.exports = {
   sanitizeAttemptPolicy,
   toPublicUser,
   bindLambdaEvent,
+  toWebHandler,
   loadUsers,
   saveUsers,
   checkLockout,

@@ -1,8 +1,6 @@
-'use strict';
+import core from './_lib/auth-core.js';
 
-const core = require('./_lib/auth-core');
-
-exports.handler = async function handler(event) {
+export async function handler(event) {
   core.bindLambdaEvent(event);
   if (event.httpMethod !== 'GET') {
     return core.jsonResponse(405, { ok: false, error: 'Method not allowed' });
@@ -39,6 +37,7 @@ exports.handler = async function handler(event) {
       user: activeUser
     });
   } catch (err) {
+    console.error('[auth-status]', err && err.name, err && err.message);
     return core.jsonResponse(503, {
       ok: false,
       serverAuth: true,
@@ -46,4 +45,6 @@ exports.handler = async function handler(event) {
       error: 'Authentication storage is temporarily unavailable.'
     });
   }
-};
+}
+
+export default core.toWebHandler(handler);
