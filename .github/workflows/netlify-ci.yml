@@ -18,6 +18,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install dependencies (Netlify Blobs for Functions)
+        run: npm install --no-audit --no-fund
+
       - name: Run security regression tests
         run: node tests/security-regression.test.js
 
@@ -30,13 +33,14 @@ jobs:
       - name: Build clean Netlify dist/ artifact
         run: node scripts/build-netlify.js
 
-      - name: Deploy to Netlify (when GitHub Secrets are configured)
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.NETLIFY_AUTH_TOKEN != '' && secrets.NETLIFY_SITE_ID != ''
-        uses: nwtgck/actions-netlify@v3
-        with:
-          publish-dir: "./dist"
-          production-branch: main
-          production-deploy: true
+      - name: Auto-Deploy Site + Functions to Netlify (on push to main)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
           NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+        run: |
+          if [ -n "$NETLIFY_AUTH_TOKEN" ] && [ -n "$NETLIFY_SITE_ID" ]; then
+            npx --yes netlify-cli deploy --prod --dir=dist --functions=netlify/functions --message "GitHub Actions auto-deploy (${GITHUB_SHA::7})"
+          else
+            echo "Skipping CLI deploy: set NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID secrets in GitHub (or connect GitHub repo in Netlify Continuous Deployment)."
+          fi
