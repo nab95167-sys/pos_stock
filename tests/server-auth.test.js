@@ -461,6 +461,63 @@ async function run() {
     }
   });
 
+  await test('11. Server-side OTP Password Reset via Telegram ONLY (/api/auth/reset, no email & no Google Apps Script)', async () => {
+    delete process.env.GOOGLE_APPS_SCRIPT_URL;
+    delete process.env.GOOGLE_APPS_SCRIPT_TOKEN;
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TELEGRAM_BOT_TOKEN_PLACEHOLDER';
+    process.env.TELEGRAM_CHAT_ID = '-1001234567890';
+
+    let tgCapturedText = '';
+    let tgOtp = '';
+    authReset.__setTestDispatcher((channel, payload) => {
+      if (channel === 'telegram') {
+        tgCapturedText = String(payload.text || '');
+        const m = tgCapturedText.match(/<code>(\d{6})<\/code>/);
+        if (m) tgOtp = m[1];
+        return { attempted: true, ok: true, channel: 'telegram' };
+      }
+      return { attempted: false, ok: false };
+    });
+
+    try {
+      // owner_pos has no recovery email required — Telegram-only OTP must still succeed!
+      const reqRes = await authReset.handler(makeEvent('POST', { step: 'request', identifier: 'owner_pos' }));
+      assert.strictEqual(reqRes.statusCode, 200);
+      const reqBody = JSON.parse(reqRes.body);
+      assert.strictEqual(reqBody.ok, true);
+      assert.deepStrictEqual(reqBody.channels, ['telegram']);
+      assert.strictEqual(tgOtp.length, 6, 'Telegram message must contain 6-digit OTP inside <code> tags');
+      assert.ok(tgCapturedText.includes('/#input-otp'), 'Telegram message should include direct #input-otp link');
+      assert.ok(!tgCapturedText.includes(`code=${tgOtp}`), 'OTP must never be placed in URL query string');
+      assert.ok(!reqRes.body.includes(tgOtp), 'Plaintext OTP must never be returned in HTTP response');
+
+      // Verify OTP from Telegram
+      const verRes = await authReset.handler(makeEvent('POST', { step: 'verify', identifier: 'owner_pos', otp: tgOtp }));
+      assert.strictEqual(verRes.statusCode, 200);
+      const vTok = JSON.parse(verRes.body).verificationToken;
+      assert.ok(vTok && vTok.startsWith('vtok_'));
+
+      // Complete password reset using Telegram-verified token
+      const doneRes = await authReset.handler(makeEvent('POST', {
+        step: 'complete',
+        identifier: 'owner_pos',
+        verificationToken: vTok,
+        newPassword: 'OwnerTelegramReset#2029'
+      }));
+      assert.strictEqual(doneRes.statusCode, 200);
+
+      // Old password fails, new password succeeds
+      const oldLogin = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'OwnerStrong#2026' }));
+      assert.strictEqual(oldLogin.statusCode, 401);
+      const newLogin = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'OwnerTelegramReset#2029' }));
+      assert.strictEqual(newLogin.statusCode, 200);
+    } finally {
+      authReset.__setTestDispatcher(null);
+      delete process.env.TELEGRAM_BOT_TOKEN;
+      delete process.env.TELEGRAM_CHAT_ID;
+    }
+  });
+
   // Clean up temporary test store & restore env
   try { if (fs.existsSync(TMP_STORE)) fs.unlinkSync(TMP_STORE); } catch (_) {}
   Object.assign(process.env, ORIG_ENV);

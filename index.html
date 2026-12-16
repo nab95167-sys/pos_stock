@@ -295,7 +295,7 @@
         <div id="wizard-step-1" class="wizard-step-panel">
           <div class="figma-step-heading">
             <h3 class="figma-title">Forgot Password?</h3>
-            <p class="figma-subtitle">Enter your email or username and we'll send you a verification code.</p>
+            <p class="figma-subtitle">Enter your username or email and we'll send a 6-digit OTP code to your Telegram (or Email).</p>
           </div>
           
           <div class="form-group" style="margin-bottom: 18px;">
@@ -311,7 +311,7 @@
                      placeholder="Enter your email or username" autocomplete="username">
             </div>
             <div style="font-size: 12px; color: #64748b; margin-top: 6px; display: flex; align-items: center; gap: 4px;">
-              <span>💡</span> <span>Enter your registered staff email or username.</span>
+              <span>✈️</span> <span>Enter your staff username (e.g. <code>superadmin</code>) or email to receive a 6-digit OTP on Telegram.</span>
             </div>
           </div>
 
@@ -347,9 +347,9 @@
                 <div class="figma-badge-check">✓</div>
               </div>
             </div>
-            <h4 class="figma-check-msg">If the account exists, a verification code has been sent to your email.</h4>
-            <p class="figma-check-sub" style="margin-top: 6px;">
-              Please check your inbox and spam folder.
+            <h4 class="figma-check-msg" id="wizard-check-msg">Verification code sent to your Telegram!</h4>
+            <p class="figma-check-sub" id="wizard-check-sub" style="margin-top: 6px;">
+              Open Telegram to view your 6-digit OTP code (expires in 5 minutes).
             </p>
 
             <!-- Verified Target Account Card -->
@@ -375,7 +375,7 @@
                 <span style="background: #2563eb; color: #fff; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 4px;">Direct Link</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
-                <input type="text" id="wizard-otp-url-display" readonly class="figma-input" style="height: 34px; font-size: 12px; font-family: monospace; background: #fff !important; color: #1e40af; border-color: #93c5fd !important; padding: 0 10px !important; flex: 1;" value="http://localhost:5500/#input-otp">
+                <input type="text" id="wizard-otp-url-display" readonly class="figma-input" style="height: 34px; font-size: 12px; font-family: monospace; background: #fff !important; color: #1e40af; border-color: #93c5fd !important; padding: 0 10px !important; flex: 1;" value="" placeholder="/#input-otp">
                 <button type="button" id="btn-copy-otp-url" class="btn btn-xs btn-outline" style="height: 34px; padding: 0 10px; font-weight: 700; white-space: nowrap; border: 1px solid #3b82f6; color: #2563eb; background: #fff; border-radius: 8px; cursor: pointer;" title="Copy URL">
                   <span>📋 Copy</span>
                 </button>
@@ -407,7 +407,7 @@
         <div id="wizard-step-3" class="wizard-step-panel" style="display: none;">
           <div class="figma-step-heading">
             <h3 class="figma-title">Enter Verification Code</h3>
-            <p class="figma-subtitle">We've sent a 6-digit code to your email address.</p>
+            <p class="figma-subtitle" id="wizard-step3-subtitle">Enter the 6-digit OTP code sent to your Telegram.</p>
           </div>
 
           <!-- Account Identity Header for Step 3 -->

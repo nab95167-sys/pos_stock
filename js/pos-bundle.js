@@ -4077,6 +4077,7 @@
 
 
 
+
 /* ==========================================================================
    CAMBODIA PRINT & FRAME PRO - STANDALONE COMPILATION BUNDLE
    Zero-dependency, runs on file:// and http:// in all modern browsers.
@@ -23084,6 +23085,53 @@
       if (b5User) b5User.textContent = usernameText;
     }
 
+    function updateWizardDeliveryUI(channels, maskedEmail) {
+      const isKh = i18n.getLanguage() === 'kh';
+      const list = Array.isArray(channels) ? channels : [];
+      const hasTg = list.includes('telegram');
+      const hasEmail = list.includes('google_sheets_email') || list.includes('email');
+
+      const checkMsg = document.getElementById('wizard-check-msg') || document.querySelector('#wizard-step-2 .figma-check-msg');
+      const checkSub = document.getElementById('wizard-check-sub') || document.querySelector('#wizard-step-2 .figma-check-sub');
+      const step3Sub = document.getElementById('wizard-step3-subtitle') || document.querySelector('#wizard-step-3 .figma-subtitle');
+      const b2Email = document.getElementById('wizard-badge-email-2');
+
+      if (hasTg && hasEmail) {
+        if (checkMsg) checkMsg.textContent = isKh
+          ? 'លេខកូដ OTP ៦ ខ្ទង់ត្រូវបានផ្ញើទៅ Telegram និង Email របស់អ្នករួចរាល់!'
+          : 'Verification code sent to your Telegram & Email!';
+        if (checkSub) checkSub.textContent = isKh
+          ? 'សូមបើក Telegram ឬ Email របស់អ្នកដើម្បីមើលលេខកូដ OTP ៦ ខ្ទង់ (ផុតកំណត់ក្នុង ៥ នាទី)។'
+          : 'Check your Telegram or Email inbox for the 6-digit OTP code (expires in 5 minutes).';
+        if (step3Sub) step3Sub.textContent = isKh
+          ? 'សូមបញ្ចូលលេខកូដ OTP ៦ ខ្ទង់ដែលបានផ្ញើទៅ Telegram ឬ Email របស់អ្នក។'
+          : 'Enter the 6-digit OTP code sent to your Telegram or Email.';
+        if (b2Email) b2Email.textContent = maskedEmail ? `Telegram + ${maskedEmail}` : 'Telegram + Email';
+      } else if (hasTg) {
+        if (checkMsg) checkMsg.textContent = isKh
+          ? '✈️ លេខកូដ OTP ៦ ខ្ទង់ត្រូវបានផ្ញើទៅ Telegram របស់អ្នករួចរាល់!'
+          : '✈️ Verification code sent to your Telegram!';
+        if (checkSub) checkSub.textContent = isKh
+          ? 'សូមបើកកម្មវិធី Telegram ដើម្បីចម្លងលេខកូដ OTP ៦ ខ្ទង់ (ផុតកំណត់ក្នុង ៥ នាទី)។'
+          : 'Open Telegram to copy your 6-digit OTP code (expires in 5 minutes).';
+        if (step3Sub) step3Sub.textContent = isKh
+          ? 'សូមបញ្ចូលលេខកូដ OTP ៦ ខ្ទង់ដែលបានផ្ញើទៅ Telegram របស់អ្នក។'
+          : 'Enter the 6-digit OTP code sent to your Telegram.';
+        if (b2Email) b2Email.textContent = 'Telegram';
+      } else {
+        if (checkMsg) checkMsg.textContent = isKh
+          ? 'លេខកូដ OTP ៦ ខ្ទង់ត្រូវបានផ្ញើទៅ Email របស់អ្នករួចរាល់!'
+          : 'Verification code sent to your email!';
+        if (checkSub) checkSub.textContent = isKh
+          ? 'សូមពិនិត្យប្រអប់សំបុត្រ Email របស់អ្នក (រួមទាំងថត Spam)។'
+          : 'Please check your inbox and spam folder for the 6-digit code.';
+        if (step3Sub) step3Sub.textContent = isKh
+          ? 'សូមបញ្ចូលលេខកូដ OTP ៦ ខ្ទង់ដែលបានផ្ញើទៅ Email របស់អ្នក។'
+          : 'Enter the 6-digit verification code sent to your email.';
+        if (b2Email && maskedEmail) b2Email.textContent = maskedEmail;
+      }
+    }
+
     function saveWizardSessionState() {
       if (!_wizardState || !_wizardState.user) {
         sessionStorage.removeItem('printpro_reset_session');
@@ -23092,6 +23140,9 @@
       try {
         // DEFENSIVE SECURITY: Never store plain text OTP in client-accessible storage!
         sessionStorage.setItem('printpro_reset_session', JSON.stringify({
+          serverMode: Boolean(_wizardState.serverMode),
+          identifier: _wizardState.identifier || _wizardState.user.username || '',
+          channels: Array.isArray(_wizardState.channels) ? _wizardState.channels : [],
           userId: _wizardState.user.id,
           username: _wizardState.user.username,
           userName: _wizardState.user.name,
@@ -23114,20 +23165,37 @@
           sessionStorage.removeItem('printpro_reset_session');
           return null;
         }
-        const users = (store && store.users && store.users.length > 0)
-          ? store.users
-          : JSON.parse(localStorage.getItem('printpro_users') || '[]');
-        const targetUser = users.find(u => u.id === data.userId || u.username === data.username);
+        let targetUser = null;
+        if (data.serverMode) {
+          targetUser = {
+            id: data.userId,
+            username: data.username || data.identifier || 'user',
+            name: data.userName || data.username || 'Staff',
+            role: data.userRole || 'STAFF',
+            email: data.email || ''
+          };
+        } else {
+          const users = (store && store.users && store.users.length > 0)
+            ? store.users
+            : JSON.parse(localStorage.getItem('printpro_users') || '[]');
+          targetUser = users.find(u => u.id === data.userId || u.username === data.username);
+        }
         if (!targetUser) return null;
 
         _wizardState = {
+          serverMode: Boolean(data.serverMode),
+          identifier: data.identifier || targetUser.username || '',
+          channels: Array.isArray(data.channels) ? data.channels : [],
           user: targetUser,
           email: data.email,
-          otp: data.otp,
+          otp: data.otp || null,
           expiresAt: data.expiresAt,
-          attemptsLeft: data.attemptsLeft || 5
+          attemptsLeft: data.attemptsLeft || 5,
+          verified: data.verified === true,
+          verificationToken: data.verificationToken || null
         };
         updateWizardUserBadges(targetUser, data.email);
+        updateWizardDeliveryUI(_wizardState.channels, data.email);
         return _wizardState;
       } catch (e) {
         return null;
@@ -23341,14 +23409,20 @@
           const srvRes = await _SEC.ServerAuthClient.requestPasswordReset(inputVal);
           if (srvRes && !srvRes.serverUnavailable) {
             if (!srvRes.ok) {
-              showWizardError(1, srvRes.error || (isKh ? 'មិនអាចផ្ញើលេខកូដ OTP បានទេ!' : 'Unable to send OTP code.'));
+              const errText = (srvRes.code === 'DELIVERY_NOT_CONFIGURED' && isKh)
+                ? '⚠️ មិនទាន់បានកំណត់ Telegram Bot នៅលើ Netlify Server ទេ! សូមបន្ថែម TELEGRAM_BOT_TOKEN និង TELEGRAM_CHAT_ID នៅក្នុង Netlify Environment Variables ហើយ Deploy ម្តងទៀត។'
+                : (srvRes.error || (isKh ? 'មិនអាចផ្ញើលេខកូដ OTP បានទេ!' : 'Unable to send OTP code.'));
+              showWizardError(1, errText);
               return;
             }
+            const deliveredChannels = Array.isArray(srvRes.channels) ? srvRes.channels : [];
+            const displayTarget = srvRes.maskedEmail || (deliveredChannels.includes('telegram') ? 'Telegram' : inputVal);
             _wizardState = {
               serverMode: true,
               identifier: inputVal,
+              channels: deliveredChannels,
               user: srvRes.user || { id: 'srv', username: inputVal, name: inputVal, role: 'STAFF' },
-              email: srvRes.maskedEmail || inputVal,
+              email: displayTarget,
               otp: null,
               expiresAt: Date.now() + ((srvRes.expiresInSeconds || 300) * 1000),
               attemptsLeft: 5,
@@ -23357,12 +23431,13 @@
             };
             saveWizardSessionState();
             updateWizardUserBadges(_wizardState.user, _wizardState.email);
+            updateWizardDeliveryUI(deliveredChannels, srvRes.maskedEmail || '');
             const inputOtpUrl = `${window.location.origin}${window.location.pathname}#input-otp`;
             const otpUrlDisplay = document.getElementById('wizard-otp-url-display');
             if (otpUrlDisplay) otpUrlDisplay.value = inputOtpUrl;
-            const channelText = Array.isArray(srvRes.channels) && srvRes.channels.length
-              ? srvRes.channels.map(ch => ch === 'google_sheets_email' ? 'Google Sheets Email' : 'Telegram').join(' + ')
-              : 'Email';
+            const channelText = deliveredChannels.length
+              ? deliveredChannels.map(ch => ch === 'google_sheets_email' ? 'Google Sheets Email' : 'Telegram').join(' + ')
+              : 'Telegram';
             if (typeof app !== 'undefined' && app.showToast) {
               app.showToast(
                 isKh ? `✅ បានផ្ញើកូដ OTP តាម ${channelText} រួចរាល់!` : `✅ Reset OTP sent via ${channelText}!`,
@@ -23436,7 +23511,11 @@
         }
 
         const accountLabel = `${matchedUser.name} (@${matchedUser.username || matchedUser.role})`;
-        store.sendEmailResetCode(targetEmail, otpCode, accountLabel).catch(e => console.warn('Email dispatch warning:', e));
+        const localChannels = [];
+        try {
+          const emailRes = await store.sendEmailResetCode(targetEmail, otpCode, accountLabel);
+          if (emailRes && emailRes.ok) localChannels.push('google_sheets_email');
+        } catch (e) { console.warn('Email dispatch warning:', e); }
 
         const s = (store && store.settings) ? store.settings : {};
         if (s.telegram_bot_token && s.telegram_chat_id) {
@@ -23447,7 +23526,6 @@
             `🏪 <b>Shop:</b> ${SecurityUtil.escapeHtml(shopName)}`,
             `👤 <b>Target Account:</b> ${SecurityUtil.escapeHtml(matchedUser.name)} (@${SecurityUtil.escapeHtml(matchedUser.username || matchedUser.id)})`,
             `🛡️ <b>Role:</b> ${SecurityUtil.escapeHtml(matchedUser.role)}`,
-            `📧 <b>Email:</b> ${SecurityUtil.escapeHtml(targetEmail)}`,
             `⏰ <b>Expires in:</b> 05:00 minutes`,
             ``,
             `👉 <b>OTP Code:</b> <code>${otpCode}</code> 👈`,
@@ -23456,11 +23534,28 @@
             `${inputOtpUrl}`,
             `━━━━━━━━━━━━━━━━━━━━`
           ].join('\n');
-          store.sendTelegramPayload(s.telegram_bot_token.trim(), s.telegram_chat_id.trim(), tgMsg).catch(() => {});
+          try {
+            const tgOk = await store.sendTelegramPayload(s.telegram_bot_token.trim(), s.telegram_chat_id.trim(), tgMsg);
+            if (tgOk !== false) localChannels.push('telegram');
+          } catch (_) {}
         }
 
+        if (localChannels.length === 0) {
+          _wizardState = null;
+          sessionStorage.removeItem('printpro_reset_session');
+          showWizardError(1, isKh
+            ? '❌ មិនអាចផ្ញើ OTP បានទេ! សូមកំណត់ Telegram Bot Token & Chat ID នៅក្នុង Settings (ឬ Netlify Environment Variables)។'
+            : '❌ Could not send OTP! Please configure Telegram Bot Token & Chat ID in Settings (or Netlify Environment Variables).');
+          return;
+        }
+
+        _wizardState.channels = localChannels;
+        saveWizardSessionState();
+        updateWizardDeliveryUI(localChannels, targetEmail);
+
         if (typeof app !== 'undefined' && app.showToast) {
-          app.showToast(isKh ? `✅ លេខកូដ OTP សម្រាប់ ${matchedUser.name} ត្រូវបានផ្ញើរួចរាល់!` : `✅ OTP code for ${matchedUser.name} sent successfully!`, 'success');
+          const chNames = localChannels.map(ch => ch === 'telegram' ? 'Telegram' : 'Email').join(' + ');
+          app.showToast(isKh ? `✅ លេខកូដ OTP ត្រូវបានផ្ញើតាម ${chNames} រួចរាល់!` : `✅ OTP code sent via ${chNames}!`, 'success');
         }
 
         startWizardCountdown();
@@ -23627,8 +23722,16 @@
             }
             _wizardState.expiresAt = Date.now() + ((res.expiresInSeconds || 300) * 1000);
             _wizardState.attemptsLeft = 5;
+            if (Array.isArray(res.channels) && res.channels.length) {
+              _wizardState.channels = res.channels;
+              updateWizardDeliveryUI(res.channels, res.maskedEmail || '');
+            }
             saveWizardSessionState();
             clearOtpBoxes();
+            if (typeof app !== 'undefined' && app.showToast) {
+              const isKhResend = i18n.getLanguage() === 'kh';
+              app.showToast(isKhResend ? '✅ បានផ្ញើលេខកូដ OTP ថ្មីទៅ Telegram រួចរាល់!' : '✅ New OTP code sent to Telegram!', 'success');
+            }
             if (otpDigitInputs[0]) otpDigitInputs[0].focus();
             startWizardCountdown();
             startWizardResendCooldown();

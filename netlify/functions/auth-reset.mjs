@@ -77,10 +77,14 @@ async function dispatchTelegramOtp({ text }) {
       })
     });
     const data = await resp.json().catch(() => ({}));
-    return { attempted: true, ok: Boolean(resp.ok && data && data.ok), channel: 'telegram' };
+    const detail = (!resp.ok || !data || !data.ok) ? String((data && data.description) || `HTTP ${resp.status}`).slice(0, 160) : '';
+    if (detail) {
+      console.error('[auth-reset:telegram] API rejected:', detail);
+    }
+    return { attempted: true, ok: Boolean(resp.ok && data && data.ok), channel: 'telegram', detail };
   } catch (err) {
     console.error('[auth-reset:telegram]', err && err.name, err && err.message);
-    return { attempted: true, ok: false, channel: 'telegram' };
+    return { attempted: true, ok: false, channel: 'telegram', detail: err && err.message ? String(err.message).slice(0, 120) : 'Network error' };
   } finally {
     clearTimeout(timer);
   }
@@ -147,7 +151,7 @@ export async function handler(event) {
         return core.jsonResponse(503, {
           ok: false,
           code: 'DELIVERY_NOT_CONFIGURED',
-          error: 'Password reset delivery is not configured on the server. Set GOOGLE_APPS_SCRIPT_URL + GOOGLE_APPS_SCRIPT_TOKEN (and/or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID) in Netlify Environment Variables.'
+          error: 'Telegram OTP delivery is not configured on the server yet. Please add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Netlify Environment Variables and redeploy.'
         });
       }
 
@@ -191,33 +195,43 @@ export async function handler(event) {
         `If you did not request this password reset, ignore this message.`
       ].join('\n');
 
+      const reqHeaders = event.headers || {};
+      const reqHost = String(reqHeaders['x-forwarded-host'] || reqHeaders.host || '').trim().replace(/[^a-zA-Z0-9.:-]/g, '');
+      const reqProto = String(reqHeaders['x-forwarded-proto'] || 'https').trim() === 'http' ? 'http' : 'https';
+      const otpInputUrl = reqHost ? `${reqProto}://${reqHost}/#input-otp` : '';
+
       const tgHtml = [
         `🔐 <b>[RESET OTP] Cambodia Print &amp; Frame Pro</b>`,
         `━━━━━━━━━━━━━━━━━━━━`,
-        `👤 <b>Account:</b> ${String(user.name || '').replace(/[<>&]/g, '')} (@${String(user.username || '').replace(/[<>&]/g, '')})`,
-        `🛡️ <b>Role:</b> ${String(user.role || '')}`,
+        `👤 <b>Account / គណនី:</b> ${String(user.name || '').replace(/[<>&]/g, '')} (@${String(user.username || '').replace(/[<>&]/g, '')})`,
+        `🛡️ <b>Role / តួនាទី:</b> ${String(user.role || '')}`,
         targetEmail ? `📧 <b>Email:</b> ${core.maskEmail(targetEmail)}` : '',
-        `⏰ <b>Expires in:</b> 5 minutes`,
+        `⏰ <b>Expires / ផុតកំណត់:</b> 5 minutes (៥ នាទី)`,
         ``,
-        `👉 <b>OTP Code:</b> <code>${otpCode}</code>`,
-        `━━━━━━━━━━━━━━━━━━━━`
+        `👉 <b>OTP Code / លេខកូដ OTP:</b> <code>${otpCode}</code>`,
+        otpInputUrl ? `\n🔗 <b>Enter OTP / បញ្ចូលកូដ:</b>\n${otpInputUrl}` : '',
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `⚠️ <i>Do not share this code with anyone. / កុំចែករំលែកលេខកូដនេះទៅអ្នកដទៃ។</i>`
       ].filter(Boolean).join('\n');
 
       const deliveredChannels = [];
-      const gasRes = await dispatchGasEmail({ toEmail: targetEmail, subject, text: plainText, accountLabel });
-      if (gasRes.ok) deliveredChannels.push('google_sheets_email');
-
       const tgRes = await dispatchTelegramOtp({ text: tgHtml });
       if (tgRes.ok) deliveredChannels.push('telegram');
 
+      const gasRes = await dispatchGasEmail({ toEmail: targetEmail, subject, text: plainText, accountLabel });
+      if (gasRes.ok) deliveredChannels.push('google_sheets_email');
+
       if (deliveredChannels.length === 0) {
+        const tgHint = (hasTg && tgRes && tgRes.detail)
+          ? ` Telegram error: ${tgRes.detail}.`
+          : '';
         const missingEmailHint = (hasGas && !targetEmail)
           ? ' No recovery email is saved on this user account (and POS_ADMIN_EMAIL is unset).'
           : '';
         return core.jsonResponse(502, {
           ok: false,
           code: 'OTP_DELIVERY_FAILED',
-          error: `Could not deliver OTP via Google Apps Script or Telegram.${missingEmailHint}`
+          error: `Could not deliver OTP via Telegram or Google Apps Script.${tgHint}${missingEmailHint}`
         });
       }
 
