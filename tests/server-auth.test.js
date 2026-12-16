@@ -162,10 +162,20 @@ async function run() {
     assert.strictEqual(badStatus.authenticated, false);
     assert.strictEqual(badStatus.user, null);
 
-    // Logout clears cookie with Max-Age=0
-    const logoutRes = await authLogout.handler(makeEvent('POST', {}, { cookie: superAdminCookie }));
+    // Logout clears cookie with Max-Age=0 AND revokes the session JTI server-side
+    const freshLoginForLogout = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'OwnerStrong#2026' }));
+    assert.strictEqual(freshLoginForLogout.statusCode, 200);
+    const logoutCookie = extractCookiePair(freshLoginForLogout.headers['Set-Cookie']);
+
+    const logoutRes = await authLogout.handler(makeEvent('POST', {}, { cookie: logoutCookie }));
     assert.strictEqual(logoutRes.statusCode, 200);
     assert.ok(logoutRes.headers['Set-Cookie'].includes('Max-Age=0'));
+
+    // Replaying the logged-out cookie must be rejected server-side
+    const replayedStatus = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: logoutCookie }))).body);
+    assert.strictEqual(replayedStatus.authenticated, false, 'Logged-out session JTI must be rejected server-side');
+    const replayedUsers = await authUsers.handler(makeEvent('GET', null, { cookie: logoutCookie }));
+    assert.strictEqual(replayedUsers.statusCode, 401, 'Logged-out cookie must be rejected on /api/auth/users');
   });
 
   await test('4. Login verifies scrypt hash and enforces lockout (429) after 5 failed attempts', async () => {
@@ -261,6 +271,105 @@ async function run() {
       };
       scanMaps(distDir);
     }
+  });
+
+  await test('8. Per-user wrong-password attempt counters, isolation across all users, and Admin unlock', async () => {
+    // 1. Trigger 3 wrong attempts on cashier_sokha and inspect exact attempt metadata
+    for (let i = 1; i <= 3; i++) {
+      const failRes = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'BadPassword#99' }));
+      assert.strictEqual(failRes.statusCode, 401);
+      const body = JSON.parse(failRes.body);
+      assert.strictEqual(body.attemptsUsed, i);
+      assert.strictEqual(body.maxAttempts, 5);
+      assert.strictEqual(body.remainingAttempts, 5 - i);
+    }
+
+    // 2. Finish locking cashier_sokha on attempts 4 and 5
+    const f4 = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'BadPassword#99' }));
+    assert.strictEqual(f4.statusCode, 401);
+    assert.strictEqual(JSON.parse(f4.body).remainingAttempts, 1);
+
+    const f5 = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'BadPassword#99' }));
+    assert.strictEqual(f5.statusCode, 429);
+    const f5Body = JSON.parse(f5.body);
+    assert.strictEqual(f5Body.code, 'LOCKED_OUT');
+    assert.strictEqual(f5Body.attemptsUsed, 5);
+    assert.strictEqual(f5Body.remainingAttempts, 0);
+    assert.ok(f5Body.remainingSeconds > 0);
+
+    // 3. Super Admin inspects GET /api/auth/users and sees cashier_sokha locked
+    const listRes = await authUsers.handler(makeEvent('GET', null, { cookie: superAdminCookie }));
+    assert.strictEqual(listRes.statusCode, 200);
+    const listBody = JSON.parse(listRes.body);
+    const cashierRow = listBody.users.find(u => u.username === 'cashier_sokha');
+    assert.ok(cashierRow && cashierRow.loginSecurity, 'GET /api/auth/users must include loginSecurity status');
+    assert.strictEqual(cashierRow.loginSecurity.locked, true);
+
+    // 4. Super Admin unlocks cashier_sokha -> cashier_sokha can immediately log in again
+    const unlockRes = await authUsers.handler(makeEvent('POST', { action: 'unlock', username: 'cashier_sokha' }, { cookie: superAdminCookie }));
+    assert.strictEqual(unlockRes.statusCode, 200);
+    assert.strictEqual(JSON.parse(unlockRes.body).unlocked, true);
+
+    const loginAfterUnlock = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'CashierStrong#2026' }));
+    assert.strictEqual(loginAfterUnlock.statusCode, 200);
+
+    // 5. Super Admin edits cashier_sokha's individual attempt limit to 3 attempts / 90s lockout
+    const editLimitRes = await authUsers.handler(makeEvent('POST', {
+      id: cashierRow.id,
+      name: cashierRow.name,
+      role: cashierRow.role,
+      max_login_attempts: 3,
+      lockout_seconds: 90
+    }, { cookie: superAdminCookie }));
+    assert.strictEqual(editLimitRes.statusCode, 200);
+    const editedUser = JSON.parse(editLimitRes.body).user;
+    assert.strictEqual(editedUser.max_login_attempts, 3);
+    assert.strictEqual(editedUser.lockout_seconds, 90);
+
+    // 6. Now cashier_sokha locks out on the 3rd wrong attempt (with ~90s lockout), not 5th
+    const cFail1 = JSON.parse((await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'Wrong#1' }))).body);
+    assert.strictEqual(cFail1.maxAttempts, 3);
+    assert.strictEqual(cFail1.remainingAttempts, 2);
+    const cFail2 = JSON.parse((await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'Wrong#2' }))).body);
+    assert.strictEqual(cFail2.remainingAttempts, 1);
+    const cFail3Res = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'Wrong#3' }));
+    assert.strictEqual(cFail3Res.statusCode, 429);
+    const cFail3 = JSON.parse(cFail3Res.body);
+    assert.strictEqual(cFail3.code, 'LOCKED_OUT');
+    assert.strictEqual(cFail3.maxAttempts, 3);
+    assert.ok(cFail3.remainingSeconds >= 85 && cFail3.remainingSeconds <= 90, `Expected ~90s lockout, got ${cFail3.remainingSeconds}`);
+  });
+
+  await test('9. Rotating user password bumps token_version and revoke_all_sessions invalidates active cookies', async () => {
+    // Unlock cashier_sokha and sign in to obtain an active cookie
+    await authUsers.handler(makeEvent('POST', { action: 'unlock', username: 'cashier_sokha' }, { cookie: superAdminCookie }));
+    const loginRes = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'CashierStrong#2026' }));
+    assert.strictEqual(loginRes.statusCode, 200);
+    const oldCashierCookie = extractCookiePair(loginRes.headers['Set-Cookie']);
+
+    // Verify old cookie works before rotation
+    const beforeRot = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: oldCashierCookie }))).body);
+    assert.strictEqual(beforeRot.authenticated, true);
+
+    // Super Admin rotates cashier_sokha password -> old cookie must immediately fail
+    const listBody = JSON.parse((await authUsers.handler(makeEvent('GET', null, { cookie: superAdminCookie }))).body);
+    const cashierObj = listBody.users.find(u => u.username === 'cashier_sokha');
+    const rotRes = await authUsers.handler(makeEvent('POST', {
+      id: cashierObj.id,
+      name: cashierObj.name,
+      role: cashierObj.role,
+      password: 'CashierRotated#2027'
+    }, { cookie: superAdminCookie }));
+    assert.strictEqual(rotRes.statusCode, 200);
+
+    const afterRot = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: oldCashierCookie }))).body);
+    assert.strictEqual(afterRot.authenticated, false, 'Old session cookie must be invalidated when password is rotated');
+
+    // Emergency revoke_all_sessions invalidates even Super Admin active session
+    const revAll = await authUsers.handler(makeEvent('POST', { action: 'revoke_all_sessions' }, { cookie: superAdminCookie }));
+    assert.strictEqual(revAll.statusCode, 200);
+    const saAfterRev = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: superAdminCookie }))).body);
+    assert.strictEqual(saAfterRev.authenticated, false, 'revoke_all_sessions must invalidate all prior cookies');
   });
 
   // Clean up temporary test store & restore env

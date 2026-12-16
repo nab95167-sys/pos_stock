@@ -24,6 +24,9 @@ jobs:
       - name: Run Print Shop V3 feature tests
         run: node tests/printshop-v3-features.test.js
 
+      - name: Run Netlify server-auth security tests
+        run: node tests/server-auth.test.js
+
       - name: Build clean Netlify dist/ artifact
         run: node scripts/build-netlify.js
 

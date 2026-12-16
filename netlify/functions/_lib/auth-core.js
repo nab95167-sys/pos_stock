@@ -21,6 +21,8 @@ const BASE_LOCKOUT_SECONDS = 60;
 const STORE_BLOB_NAME = 'pos-auth-store';
 const USERS_KEY = 'users_v1';
 const LOCKOUT_KEY = 'lockouts_v1';
+const REVOKED_JTI_KEY = 'revoked_jti_v1';
+const GLOBAL_REVOKE_KEY = 'global_revoked_before_v1';
 
 const WEAK_SECRETS = new Set([
   '1234', '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999',
@@ -196,11 +198,12 @@ function signSession(user) {
   const nowSec = Math.floor(Date.now() / 1000);
   const ttl = getSessionTtlSeconds();
   const payload = {
-    v: 1,
+    v: 2,
     uid: user.id,
     username: user.username,
     name: user.name,
     role: user.role,
+    tv: Number(user.token_version) || 1,
     iat: nowSec,
     exp: nowSec + ttl,
     jti: crypto.randomBytes(12).toString('hex')
@@ -292,8 +295,17 @@ function buildClearCookie(event) {
   return parts.join('; ');
 }
 
+function sanitizeAttemptPolicy(input = {}) {
+  const rawMax = parseInt(input && (input.maxAttempts ?? input.max_login_attempts), 10);
+  const maxAttempts = Number.isFinite(rawMax) ? Math.min(20, Math.max(1, rawMax)) : MAX_FAILED_ATTEMPTS;
+  const rawLock = parseInt(input && (input.lockoutSeconds ?? input.lockout_seconds), 10);
+  const lockoutSeconds = Number.isFinite(rawLock) ? Math.min(3600, Math.max(30, rawLock)) : BASE_LOCKOUT_SECONDS;
+  return { maxAttempts, lockoutSeconds };
+}
+
 function toPublicUser(u) {
   if (!u) return null;
+  const policy = sanitizeAttemptPolicy(u);
   return {
     id: u.id,
     username: u.username,
@@ -301,6 +313,8 @@ function toPublicUser(u) {
     role: u.role,
     email: u.email || '',
     active: u.active !== false,
+    max_login_attempts: policy.maxAttempts,
+    lockout_seconds: policy.lockoutSeconds,
     created_at: u.created_at || null
   };
 }
@@ -377,40 +391,93 @@ async function saveUsers(users) {
   await storeSet(USERS_KEY, users);
 }
 
-async function checkLockout(scope) {
+async function checkLockout(scope, policy = {}) {
+  const { maxAttempts, lockoutSeconds } = sanitizeAttemptPolicy(policy);
   const map = await storeGet(LOCKOUT_KEY, {});
   const rec = map && map[scope];
-  if (!rec || !rec.lockedUntil) return { locked: false, remainingSeconds: 0, count: (rec && rec.count) || 0 };
+  if (!rec) {
+    return {
+      locked: false,
+      remainingSeconds: 0,
+      count: 0,
+      maxAttempts,
+      lockoutSeconds,
+      remainingAttempts: maxAttempts,
+      lockouts: 0
+    };
+  }
   const now = Date.now();
-  if (rec.lockedUntil > now) {
+  if (rec.lockedUntil && rec.lockedUntil > now) {
     return {
       locked: true,
       remainingSeconds: Math.ceil((rec.lockedUntil - now) / 1000),
-      count: rec.count || MAX_FAILED_ATTEMPTS
+      count: maxAttempts,
+      maxAttempts,
+      lockoutSeconds,
+      remainingAttempts: 0,
+      lockouts: rec.lockouts || 1
     };
   }
-  return { locked: false, remainingSeconds: 0, count: rec.count || 0 };
+  const activeCount = rec.count || 0;
+  return {
+    locked: false,
+    remainingSeconds: 0,
+    count: activeCount,
+    maxAttempts,
+    lockoutSeconds,
+    remainingAttempts: Math.max(0, maxAttempts - activeCount),
+    lockouts: rec.lockouts || 0
+  };
 }
 
-async function recordFailure(scope) {
+async function getAllLockouts() {
+  const map = (await storeGet(LOCKOUT_KEY, {})) || {};
+  const now = Date.now();
+  const out = {};
+  for (const key of Object.keys(map)) {
+    const rec = map[key];
+    if (!rec) continue;
+    const locked = Boolean(rec.lockedUntil && rec.lockedUntil > now);
+    const remainingSeconds = locked ? Math.ceil((rec.lockedUntil - now) / 1000) : 0;
+    const attemptsUsed = locked ? (rec.maxAttempts || MAX_FAILED_ATTEMPTS) : (rec.count || 0);
+    out[key] = {
+      locked,
+      remainingSeconds,
+      attemptsUsed,
+      maxAttempts: rec.maxAttempts || MAX_FAILED_ATTEMPTS,
+      remainingAttempts: Math.max(0, (rec.maxAttempts || MAX_FAILED_ATTEMPTS) - attemptsUsed),
+      lockouts: rec.lockouts || 0,
+      updatedAt: rec.updatedAt || null
+    };
+  }
+  return out;
+}
+
+async function recordFailure(scope, policy = {}) {
+  const { maxAttempts, lockoutSeconds } = sanitizeAttemptPolicy(policy);
   const map = (await storeGet(LOCKOUT_KEY, {})) || {};
   const prev = map[scope] || { count: 0, lockedUntil: 0, lockouts: 0 };
   const nextCount = (prev.count || 0) + 1;
   let lockedUntil = prev.lockedUntil || 0;
   let lockouts = prev.lockouts || 0;
   let locked = false;
-  if (nextCount >= MAX_FAILED_ATTEMPTS) {
+  if (nextCount >= maxAttempts) {
     lockouts += 1;
-    const durationSec = Math.min(900, BASE_LOCKOUT_SECONDS * Math.pow(2, lockouts - 1));
+    const durationSec = Math.min(3600, lockoutSeconds * Math.pow(2, lockouts - 1));
     lockedUntil = Date.now() + durationSec * 1000;
     locked = true;
   }
-  map[scope] = { count: locked ? 0 : nextCount, lockedUntil, lockouts, updatedAt: Date.now() };
+  map[scope] = { count: locked ? 0 : nextCount, lockedUntil, lockouts, maxAttempts, lockoutSeconds, updatedAt: Date.now() };
   await storeSet(LOCKOUT_KEY, map);
   return {
     locked,
     count: nextCount,
-    remainingSeconds: locked ? Math.ceil((lockedUntil - Date.now()) / 1000) : 0
+    attemptsUsed: nextCount,
+    maxAttempts,
+    lockoutSeconds,
+    remainingAttempts: locked ? 0 : Math.max(0, maxAttempts - nextCount),
+    remainingSeconds: locked ? Math.ceil((lockedUntil - Date.now()) / 1000) : 0,
+    lockouts
   };
 }
 
@@ -422,8 +489,56 @@ async function clearFailures(scope) {
   }
 }
 
+async function revokeSessionJti(jti, expSec) {
+  if (!jti) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const map = (await storeGet(REVOKED_JTI_KEY, {})) || {};
+  // Prune already-expired JTIs to keep store compact
+  for (const k of Object.keys(map)) {
+    if (!map[k] || map[k] <= nowSec) delete map[k];
+  }
+  map[String(jti)] = Number(expSec) || (nowSec + DEFAULT_TTL_SECONDS);
+  await storeSet(REVOKED_JTI_KEY, map);
+}
+
+async function revokeAllSessions() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  await storeSet(GLOBAL_REVOKE_KEY, { revokedBeforeSec: nowSec });
+  return nowSec;
+}
+
+async function verifySessionAsync(event, preloadedUsers = null) {
+  const payload = verifySession(event);
+  if (!payload) return null;
+
+  // 1. Check global revocation timestamp (e.g., emergency revoke-all or credential rotation)
+  const globalRev = await storeGet(GLOBAL_REVOKE_KEY, null);
+  if (globalRev && Number(globalRev.revokedBeforeSec) > 0 && Number(payload.iat || 0) <= Number(globalRev.revokedBeforeSec)) {
+    return null;
+  }
+
+  // 2. Check individual JTI revocation (logout)
+  if (payload.jti) {
+    const revokedMap = (await storeGet(REVOKED_JTI_KEY, {})) || {};
+    if (revokedMap[payload.jti]) {
+      return null;
+    }
+  }
+
+  // 3. Verify user still exists, is active, and token_version matches (revokes tokens on password/role/status change)
+  const users = Array.isArray(preloadedUsers) ? preloadedUsers : await loadUsers();
+  const user = users.find(u => u && u.id === payload.uid && u.active !== false);
+  if (!user) return null;
+  const currentTv = Number(user.token_version) || 1;
+  const tokenTv = Number(payload.tv) || 1;
+  if (tokenTv !== currentTv) return null;
+
+  return { ...payload, role: user.role, username: user.username, name: user.name, user };
+}
+
 module.exports = {
   SESSION_COOKIE_NAME,
+  MAX_FAILED_ATTEMPTS,
   VALID_ROLES,
   DUMMY_HASH,
   constantTimeEquals,
@@ -441,12 +556,17 @@ module.exports = {
   verifyPassword,
   signSession,
   verifySession,
+  verifySessionAsync,
+  revokeSessionJti,
+  revokeAllSessions,
   buildSessionCookie,
   buildClearCookie,
+  sanitizeAttemptPolicy,
   toPublicUser,
   loadUsers,
   saveUsers,
   checkLockout,
+  getAllLockouts,
   recordFailure,
   clearFailures
 };

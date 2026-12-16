@@ -45,21 +45,61 @@ class LoginView(APIView):
 
         user_obj = User.objects.filter(username=username).first()
         now = timezone.now()
+        max_attempts = max(1, min(20, int(user_obj.max_login_attempts))) if user_obj else 5
+        base_lock_sec = max(30, min(3600, int(user_obj.lockout_seconds))) if user_obj else 120
         if user_obj and user_obj.locked_until and user_obj.locked_until > now:
             remain = int((user_obj.locked_until - now).total_seconds())
             log_audit(actor=user_obj, action='LOGIN_BLOCKED_LOCKOUT', entity_type='AUTH', result='DENIED')
-            return Response({'error': f'Account locked. Retry in {remain}s.'}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+            return Response(
+                {
+                    'code': 'LOCKED_OUT',
+                    'attempts_used': max_attempts,
+                    'max_attempts': max_attempts,
+                    'remaining_attempts': 0,
+                    'remaining_seconds': remain,
+                    'error': f'Account locked due to too many wrong password attempts. Retry in {remain}s.',
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
 
         user = authenticate(request, username=username, password=password)
         if not user:
+            attempts_used = 1
+            remaining_attempts = max(0, max_attempts - 1)
+            remaining_seconds = 0
+            locked = False
             if user_obj:
+                if user_obj.locked_until and user_obj.locked_until <= now and user_obj.failed_login_count >= max_attempts:
+                    user_obj.failed_login_count = 0
+                    user_obj.locked_until = None
                 user_obj.failed_login_count += 1
-                if user_obj.failed_login_count >= 5:
-                    lock_sec = 600 if user_obj.failed_login_count >= 10 else 120
+                attempts_used = user_obj.failed_login_count
+                if user_obj.failed_login_count >= max_attempts:
+                    lock_sec = min(3600, max(600, base_lock_sec * 3)) if user_obj.failed_login_count >= max_attempts * 2 else base_lock_sec
                     user_obj.locked_until = now + timedelta(seconds=lock_sec)
+                    locked = True
+                    remaining_attempts = 0
+                    remaining_seconds = lock_sec
+                else:
+                    remaining_attempts = max(0, max_attempts - user_obj.failed_login_count)
                 user_obj.save(update_fields=['failed_login_count', 'locked_until'])
-            log_audit(actor=user_obj, action='LOGIN_FAILED', entity_type='AUTH', reason=f'Invalid credentials for {username}', result='FAILED')
-            return Response({'error': 'Invalid credentials.'}, status=status.HTTP_401_UNAUTHORIZED)
+            log_audit(actor=user_obj, action='LOGIN_FAILED', entity_type='AUTH', reason=f'Invalid credentials for {username} (attempt {attempts_used}/{max_attempts})', result='FAILED')
+            return Response(
+                {
+                    'code': 'LOCKED_OUT' if locked else 'INVALID_CREDENTIALS',
+                    'locked': locked,
+                    'attempts_used': attempts_used,
+                    'max_attempts': max_attempts,
+                    'remaining_attempts': remaining_attempts,
+                    'remaining_seconds': remaining_seconds,
+                    'error': (
+                        f'Too many failed attempts ({attempts_used}/{max_attempts}). Account locked for {remaining_seconds}s.'
+                        if locked
+                        else f'Invalid credentials. ({remaining_attempts} of {max_attempts} attempts remaining)'
+                    ),
+                },
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
 
         if user_obj:
             user_obj.failed_login_count = 0

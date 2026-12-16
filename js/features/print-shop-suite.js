@@ -120,10 +120,16 @@
       const taxUsd = Number(inv.tax_usd || 0);
       const refundedUsd = Number(inv.refunded_usd || 0);
       const isTaxInvoice = taxUsd > 0 || Boolean(s.vat_enabled && inv.tax_rate_percent > 0);
+      const isKh = (typeof i18n !== 'undefined' && i18n.getLanguage) ? i18n.getLanguage() === 'kh' : false;
       const statusColor = inv.status === 'CANCELLED' ? '#b91c1c'
         : (inv.payment_status === 'PAID' ? '#047857' : (inv.payment_status === 'PARTIAL' ? '#b45309' : '#b91c1c'));
-      const statusText = inv.status === 'CANCELLED' ? 'VOIDED / លុបចោល'
-        : (refundedUsd > 0 ? `${inv.payment_status} (REFUNDED $${refundedUsd.toFixed(2)})` : inv.payment_status);
+      const payLabelMap = isKh
+        ? { PAID: 'បានទូទាត់', PARTIAL: 'ទូទាត់ខ្លះ', UNPAID: 'មិនទាន់ទូទាត់', CANCELLED: 'បានមោឃៈ' }
+        : { PAID: 'Paid', PARTIAL: 'Partial', UNPAID: 'Unpaid', CANCELLED: 'Voided' };
+      const basePayStatus = inv.status === 'CANCELLED' ? 'CANCELLED' : String(inv.payment_status || 'UNPAID').toUpperCase();
+      const statusText = refundedUsd > 0 && basePayStatus !== 'CANCELLED'
+        ? `${payLabelMap[basePayStatus] || basePayStatus} (${isKh ? 'សងវិញ' : 'Refunded'} $${refundedUsd.toFixed(2)})`
+        : (payLabelMap[basePayStatus] || basePayStatus);
 
       const rowsHtml = (inv.items || []).map((item, idx) => {
         const dims = (item.width_meters && item.height_meters)

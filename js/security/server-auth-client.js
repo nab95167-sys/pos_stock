@@ -11,6 +11,26 @@
   class ServerAuthClient {
     static _statusCache = null;
 
+    static isProductionHost() {
+      try {
+        if (typeof window === 'undefined' || !window.location) return false;
+        const host = String(window.location.hostname || '').toLowerCase();
+        const proto = String(window.location.protocol || '').toLowerCase();
+        if (!host || proto === 'file:') return false;
+        return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
+      } catch (_) {
+        return false;
+      }
+    }
+
+    static isServerAuthActive() {
+      return Boolean(this._statusCache && this._statusCache.serverAuth === true && this._statusCache.configured === true);
+    }
+
+    static isDemoOnlyMode() {
+      return !this.isServerAuthActive();
+    }
+
     static async _fetchJson(url, options = {}) {
       const resp = await fetch(url, {
         credentials: 'same-origin',
@@ -66,11 +86,98 @@
           ok: false,
           status: res.status,
           code: res.data.code || 'INVALID_CREDENTIALS',
+          attemptsUsed: Number.isFinite(res.data.attemptsUsed) ? res.data.attemptsUsed : null,
+          maxAttempts: Number.isFinite(res.data.maxAttempts) ? res.data.maxAttempts : 5,
+          remainingAttempts: Number.isFinite(res.data.remainingAttempts) ? res.data.remainingAttempts : null,
           remainingSeconds: res.data.remainingSeconds || 0,
           error: res.data.error || 'Invalid username or password.'
         };
       } catch (_) {
         return { serverUnavailable: true };
+      }
+    }
+
+    static async unlockUser(username) {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'unlock', username })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async updateUserAttemptPolicy(user, { max_login_attempts, lockout_seconds }) {
+      try {
+        if (!user || !user.id) return { ok: false, serverUnavailable: true };
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: user.id,
+            name: user.name,
+            email: user.email || '',
+            role: user.role,
+            active: user.active !== false,
+            max_login_attempts,
+            lockout_seconds
+          })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), user: res.data && res.data.user, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async listUsers() {
+      try {
+        const res = await this._fetchJson('/api/auth/users', { method: 'GET' });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), users: (res.data && res.data.users) || [], error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async saveUser(payload) {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify(payload || {})
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), status: res.status, user: res.data && res.data.user, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async deleteUser(id) {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'DELETE',
+          body: JSON.stringify({ id })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), status: res.status, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async revokeAllSessions() {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'revoke_all_sessions' })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), status: res.status, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
       }
     }
 

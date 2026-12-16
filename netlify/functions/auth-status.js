@@ -25,12 +25,8 @@ exports.handler = async function handler(event) {
   try {
     const users = await core.loadUsers();
     const initialized = users.some(u => u && u.role === 'SUPER_ADMIN' && u.active !== false);
-    const session = core.verifySession(event);
-    let activeUser = null;
-    if (session) {
-      const found = users.find(u => u.id === session.uid && u.active !== false);
-      if (found) activeUser = core.toPublicUser(found);
-    }
+    const session = await core.verifySessionAsync(event, users);
+    const activeUser = (session && session.user) ? core.toPublicUser(session.user) : null;
 
     return core.jsonResponse(200, {
       ok: true,

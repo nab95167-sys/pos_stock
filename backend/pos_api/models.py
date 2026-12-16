@@ -63,6 +63,8 @@ class User(AbstractUser):
     role_obj = models.ForeignKey(Role, null=True, blank=True, on_delete=models.SET_NULL)
     branch = models.ForeignKey(Branch, null=True, blank=True, on_delete=models.PROTECT, related_name='users')
     failed_login_count = models.PositiveIntegerField(default=0)
+    max_login_attempts = models.PositiveSmallIntegerField(default=5)
+    lockout_seconds = models.PositiveIntegerField(default=120)
     locked_until = models.DateTimeField(null=True, blank=True)
     mfa_enabled = models.BooleanField(default=False)
     updated_at = models.DateTimeField(auto_now=True)

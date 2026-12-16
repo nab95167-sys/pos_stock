@@ -470,6 +470,186 @@ async function runAll() {
     assert.ok(gasCode.includes('auth_fail_count') && gasCode.includes('429'), 'Apps Script brute-force rate limiter missing');
   });
 
+  await test('Per-user wrong-password attempt tracking, isolation across all user roles & Admin unlock', () => {
+    localStorage.clear();
+    const cashierScope = BruteForceService.normalizeUserScope('cashier_dara');
+    const managerScope = BruteForceService.normalizeUserScope('manager_sopheak');
+
+    // 4 wrong attempts for cashier_dara -> not yet locked, exact remaining count
+    for (let i = 1; i <= 4; i++) {
+      const r = BruteForceService.recordFailure(cashierScope);
+      assert.strictEqual(r.locked, false);
+      assert.strictEqual(r.count, i);
+      assert.strictEqual(r.maxAttempts, 5);
+      assert.strictEqual(r.remainingAttempts, 5 - i);
+    }
+
+    // 5th wrong attempt locks cashier_dara only
+    const lockedRes = BruteForceService.recordFailure(cashierScope);
+    assert.strictEqual(lockedRes.locked, true);
+    assert.strictEqual(lockedRes.remainingAttempts, 0);
+    assert.ok(lockedRes.remainingSeconds >= 120);
+
+    // manager_sopheak must remain completely unaffected (0/5 failed, not locked)
+    const mgrSummary = BruteForceService.getSummary(managerScope);
+    assert.strictEqual(mgrSummary.locked, false);
+    assert.strictEqual(mgrSummary.failedCount, 0);
+    assert.strictEqual(mgrSummary.remainingAttempts, 5);
+
+    // getAllUserStatuses surfaces locked user for Settings -> Staff table
+    const statuses = BruteForceService.getAllUserStatuses();
+    assert.ok(statuses.cashier_dara && statuses.cashier_dara.locked === true);
+
+    // Admin unlock clears cashier_dara lockout & resets counter to 0/5
+    BruteForceService.unlockUser('cashier_dara');
+    const afterUnlock = BruteForceService.getSummary(cashierScope);
+    assert.strictEqual(afterUnlock.locked, false);
+    assert.strictEqual(afterUnlock.failedCount, 0);
+    assert.strictEqual(afterUnlock.remainingAttempts, 5);
+
+    // Custom per-user editable policy: cashier_dara = 3 attempts / 60s, manager_sopheak = 7 attempts / 300s
+    const strictPolicy = { maxAttempts: 3, lockoutSeconds: 60 };
+    const relaxedPolicy = { maxAttempts: 7, lockoutSeconds: 300 };
+    assert.strictEqual(BruteForceService.recordFailure(cashierScope, strictPolicy).remainingAttempts, 2);
+    assert.strictEqual(BruteForceService.recordFailure(cashierScope, strictPolicy).remainingAttempts, 1);
+    const strictLock = BruteForceService.recordFailure(cashierScope, strictPolicy);
+    assert.strictEqual(strictLock.locked, true);
+    assert.strictEqual(strictLock.maxAttempts, 3);
+    assert.strictEqual(strictLock.remainingSeconds, 60);
+
+    // manager_sopheak with 7-attempt limit stays unlocked after 5 failures
+    for (let i = 1; i <= 5; i++) {
+      const mr = BruteForceService.recordFailure(managerScope, relaxedPolicy);
+      assert.strictEqual(mr.locked, false);
+      assert.strictEqual(mr.maxAttempts, 7);
+      assert.strictEqual(mr.remainingAttempts, 7 - i);
+    }
+  });
+
+  await test('Void restores EXACT original stock movement after product setup changes & flags legacy sales without guessing', async () => {
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    assert.ok(!html.includes('id="login-remember-me" checked'), 'Remember me must be OFF by default');
+    const bundleCode = fs.readFileSync(path.join(ROOT, 'js/pos-bundle.js'), 'utf8');
+    assert.ok(!bundleCode.includes('Enter 4-digit PIN (e.g. 1234)'), 'Weak PIN hint 1234 must be removed');
+    assert.ok(!bundleCode.includes('TDK POS'), 'Stale TDK POS branding must be removed from pos-bundle.js');
+    assert.ok(!bundleCode.includes('Lock / Sign Out'), 'Ambiguous Lock / Sign Out label must be removed');
+    assert.ok(bundleCode.includes('Add an item to continue'), 'Empty cart checkout hint must exist');
+
+    // Run isolated store scenario: 2m x 1.5m banner @ $5/m² = $15 total, $10 deposit, $5 due
+    const origLs = global.localStorage;
+    const memLs = {};
+    const sandboxLs = {
+      getItem: k => (Object.prototype.hasOwnProperty.call(memLs, k) ? memLs[k] : null),
+      setItem: (k, v) => { memLs[k] = String(v); },
+      removeItem: k => { delete memLs[k]; },
+      clear: () => { for (const k of Object.keys(memLs)) delete memLs[k]; }
+    };
+    const sandboxCtx = {
+      localStorage: sandboxLs,
+      sessionStorage: sandboxLs,
+      window: { location: { origin: 'http://localhost:8888', hostname: 'localhost', protocol: 'http:', hash: '' }, addEventListener: () => {}, dispatchEvent: () => {}, innerWidth: 1366 },
+      document: { documentElement: { setAttribute: () => {}, getAttribute: () => 'light' }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => ({ style: {}, classList: { add: () => {}, remove: () => {} }, setAttribute: () => {} }), body: { appendChild: () => {}, removeChild: () => {} } },
+      EventTarget: globalThis.EventTarget,
+      CustomEvent: globalThis.CustomEvent || class CustomEvent extends Event { constructor(t, o) { super(t); this.detail = o && o.detail; } },
+      navigator: { userAgent: 'RegressionSuite/1.0' },
+      crypto: globalThis.crypto,
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval: () => {}
+    };
+    const vm = require('vm');
+    const instrumented = bundleCode.replace('const store = new Store();', 'const store = new Store(); globalThis.__TEST_STORE = { store, AuthService, i18n };');
+    vm.runInNewContext(instrumented, sandboxCtx);
+    const { store, AuthService } = sandboxCtx.__TEST_STORE;
+
+    const admin = { id: 'u_test_sa', username: 'owner_test', name: 'Test Owner', role: 'SUPER_ADMIN', active: true };
+    store.users = [admin];
+    store.currentUser = admin;
+    AuthService.isLocked = false;
+    store.updateSettings({ material_wastage_percent: 0, exchange_rate_khr: 4100 });
+
+    const bannerMat = { id: 'mat_banner_orig', name_en: 'Vinyl Banner Roll', name_kh: 'បដា', unit: 'm2', current_stock: 100, low_stock_threshold: 10, cost_usd: 1.5, active: true };
+    const decoyMat = { id: 'mat_decoy_other', name_en: 'Decoy Material', name_kh: 'សម្ភារៈផ្សេង', unit: 'm2', current_stock: 50, low_stock_threshold: 5, cost_usd: 2, active: true };
+    const bannerProd = {
+      id: 'prd_banner_2x15',
+      name_en: 'Vinyl Banner Print',
+      name_kh: 'បោះពុម្ពបដា',
+      category_id: 'cat_banner',
+      pricing_type: 'AREA_BASED',
+      price_usd: 5,
+      track_stock: true,
+      linked_material_id: 'mat_banner_orig',
+      stock_deduction_qty: 1,
+      is_active: true
+    };
+    store.materials = [bannerMat, decoyMat];
+    store.products = [bannerProd];
+    store.invoices = [];
+    store.movements = [];
+    store.payments = [];
+
+    // 1. Complete sample sale: 2m x 1.5m @ $5/m² -> $15 total, $10 deposit, $5 due, deducts 3 m²
+    store.clearCart();
+    store.addToCart(bannerProd, { width_meters: 2, height_meters: 1.5, quantity: 1 });
+    store.setCartDeposit(10);
+    const sale = store.completeSale({ idempotencyKey: 'reg-banner-2x15' });
+    assert.strictEqual(sale.success, true);
+    assert.strictEqual(sale.invoice.grand_total_usd, 15);
+    assert.strictEqual(sale.invoice.grand_total_khr, 61500);
+    assert.strictEqual(sale.invoice.deposit_usd, 10);
+    assert.strictEqual(sale.invoice.balance_due_usd, 5);
+    assert.strictEqual(sale.invoice.payment_status, 'PARTIAL');
+    assert.strictEqual(store.materials.find(m => m.id === 'mat_banner_orig').current_stock, 97);
+
+    // 2. Mutate product setup AFTER the sale (switch linked material, 5x multiplier, 25% wastage)
+    bannerProd.linked_material_id = 'mat_decoy_other';
+    bannerProd.stock_deduction_qty = 5;
+    store.updateSettings({ material_wastage_percent: 25 });
+
+    // 3. Void invoice -> must restore EXACT 3 m² to mat_banner_orig (back to 100), leaving decoy at 50!
+    const voidRes = store.voidInvoice(sale.invoice.id, 'Customer cancelled banner order');
+    assert.strictEqual(voidRes.success, true);
+    assert.strictEqual(voidRes.legacyMissingMovement, false);
+    assert.strictEqual(voidRes.invoice.status, 'CANCELLED');
+    assert.strictEqual(voidRes.invoice.payment_status, 'CANCELLED');
+    assert.strictEqual(voidRes.invoice.stock_restoration_status, 'RESTORED_FROM_MOVEMENTS');
+    assert.strictEqual(store.materials.find(m => m.id === 'mat_banner_orig').current_stock, 100, 'Original material must return to exact 100 m²');
+    assert.strictEqual(store.materials.find(m => m.id === 'mat_decoy_other').current_stock, 50, 'Decoy material must remain untouched at 50 m²');
+
+    // 4. Legacy invoice WITHOUT original SALE_DEDUCTION movement -> must FLAG instead of guessing!
+    const legacyInv = {
+      id: 'INV-LEGACY-0001',
+      created_at: new Date().toISOString(),
+      customer_name: 'Legacy Customer',
+      cashier_id: admin.id,
+      cashier_name: admin.name,
+      items: [{ product_id: 'prd_banner_2x15', pricing_type: 'AREA_BASED', width_meters: 2, height_meters: 1.5, area_sqm: 3, quantity: 1, unit_price_usd: 15, subtotal_usd: 15 }],
+      subtotal_usd: 15,
+      discount_usd: 0,
+      grand_total_usd: 15,
+      paid_amount_usd: 10,
+      balance_due_usd: 5,
+      payment_method: 'CASH',
+      payment_status: 'PARTIAL',
+      status: 'COMPLETED'
+    };
+    store.invoices.unshift(legacyInv);
+    const legacyVoid = store.voidInvoice(legacyInv.id, 'Void legacy sale test');
+    assert.strictEqual(legacyVoid.success, true);
+    assert.strictEqual(legacyVoid.legacyMissingMovement, true, 'Legacy sale without movement must be flagged');
+    assert.strictEqual(legacyVoid.invoice.legacy_missing_stock_movement, true);
+    assert.strictEqual(legacyVoid.invoice.stock_restoration_status, 'LEGACY_MANUAL_REVIEW_REQUIRED');
+    assert.strictEqual(legacyVoid.invoice.stock_restored, false);
+    assert.strictEqual(store.materials.find(m => m.id === 'mat_banner_orig').current_stock, 100, 'Legacy void must NOT guess original material stock');
+    assert.strictEqual(store.materials.find(m => m.id === 'mat_decoy_other').current_stock, 50, 'Legacy void must NOT guess decoy material stock');
+    global.localStorage = origLs;
+  });
+
   const passed = results.filter(r => r.passed).length;
   const failed = results.filter(r => !r.passed).length;
   console.log(`\n=============================================================`);

@@ -577,9 +577,32 @@
   class BruteForceService {
     static STORAGE_KEY = 'printpro_login_security_v2';
     static MAX_FAILED_ATTEMPTS = 5;
+    static MIN_ALLOWED_ATTEMPTS = 1;
+    static MAX_ALLOWED_ATTEMPTS = 20;
     static BASE_LOCKOUT_SECONDS = 120;
+    static MIN_LOCKOUT_SECONDS = 30;
+    static MAX_LOCKOUT_SECONDS = 3600;
     static EXTENDED_LOCKOUT_SECONDS = 600;
     static PROGRESSIVE_DELAYS_MS = [0, 0, 1500, 3500, 7000];
+
+    static sanitizePolicy(policy = {}) {
+      const rawMax = parseInt(policy && (policy.maxAttempts ?? policy.max_login_attempts), 10);
+      const maxAttempts = Number.isFinite(rawMax)
+        ? Math.min(this.MAX_ALLOWED_ATTEMPTS, Math.max(this.MIN_ALLOWED_ATTEMPTS, rawMax))
+        : this.MAX_FAILED_ATTEMPTS;
+      const rawLock = parseInt(policy && (policy.lockoutSeconds ?? policy.lockout_seconds), 10);
+      const lockoutSeconds = Number.isFinite(rawLock)
+        ? Math.min(this.MAX_LOCKOUT_SECONDS, Math.max(this.MIN_LOCKOUT_SECONDS, rawLock))
+        : this.BASE_LOCKOUT_SECONDS;
+      return { maxAttempts, lockoutSeconds };
+    }
+
+    static normalizeUserScope(identifier) {
+      const clean = String(identifier || '').trim().toLowerCase();
+      if (!clean) return 'global';
+      if (clean === 'global' || clean === 'stepup' || clean.startsWith('user:')) return clean;
+      return `user:${clean}`;
+    }
 
     static _readMap() {
       try {
@@ -601,7 +624,7 @@
 
     static getState(scope = 'global') {
       const map = this._readMap();
-      return map[scope] || { failedCount: 0, lockedUntil: 0, nextAllowedAt: 0 };
+      return map[scope] || { failedCount: 0, lockedUntil: 0, nextAllowedAt: 0, lockoutCount: 0, lastFailedAt: null };
     }
 
     static setState(state, scope = 'global') {
@@ -620,15 +643,62 @@
       return 0;
     }
 
-    static recordFailure(scope = 'global') {
+    static getSummary(scope = 'global', policy = {}) {
       const st = this.getState(scope);
+      const { maxAttempts, lockoutSeconds } = this.sanitizePolicy(policy);
       const now = Date.now();
-      st.failedCount = (st.failedCount || 0) + 1;
+      const lockedHard = Boolean(st.lockedUntil && st.lockedUntil > now);
+      const delayActive = Boolean(st.nextAllowedAt && st.nextAllowedAt > now);
+      const until = Math.max(st.lockedUntil || 0, st.nextAllowedAt || 0);
+      const remainingSeconds = until > now ? Math.ceil((until - now) / 1000) : 0;
+      const failedCount = lockedHard
+        ? Math.max(st.failedCount || 0, maxAttempts)
+        : (st.lockedUntil && st.lockedUntil <= now && st.failedCount >= maxAttempts ? 0 : (st.failedCount || 0));
+      return {
+        scope,
+        failedCount,
+        maxAttempts,
+        lockoutSeconds,
+        remainingAttempts: Math.max(0, maxAttempts - failedCount),
+        locked: lockedHard,
+        cooldownActive: !lockedHard && delayActive,
+        remainingSeconds,
+        lockedUntil: st.lockedUntil || 0,
+        lockoutCount: st.lockoutCount || 0,
+        lastFailedAt: st.lastFailedAt || null
+      };
+    }
 
-      if (st.failedCount >= this.MAX_FAILED_ATTEMPTS) {
-        const lockoutSec = st.failedCount >= this.MAX_FAILED_ATTEMPTS * 2
-          ? this.EXTENDED_LOCKOUT_SECONDS
-          : this.BASE_LOCKOUT_SECONDS;
+    static getAllUserStatuses() {
+      const map = this._readMap();
+      const out = {};
+      for (const key of Object.keys(map)) {
+        if (key.startsWith('user:')) {
+          out[key.slice(5)] = this.getSummary(key);
+        }
+      }
+      return out;
+    }
+
+    static recordFailure(scope = 'global', policy = {}) {
+      const st = this.getState(scope);
+      const { maxAttempts, lockoutSeconds } = this.sanitizePolicy(policy);
+      const now = Date.now();
+
+      // If a previous hard lockout already expired, start fresh cycle while remembering prior lockoutCount
+      if (st.lockedUntil && st.lockedUntil <= now && st.failedCount >= maxAttempts) {
+        st.failedCount = 0;
+        st.lockedUntil = 0;
+        st.nextAllowedAt = 0;
+      }
+
+      st.failedCount = (st.failedCount || 0) + 1;
+      st.lastFailedAt = new Date(now).toISOString();
+
+      if (st.failedCount >= maxAttempts) {
+        st.lockoutCount = (st.lockoutCount || 0) + 1;
+        const extendedSec = Math.min(this.MAX_LOCKOUT_SECONDS, Math.max(this.EXTENDED_LOCKOUT_SECONDS, lockoutSeconds * 3));
+        const lockoutSec = st.lockoutCount >= 2 ? extendedSec : lockoutSeconds;
         st.lockedUntil = now + lockoutSec * 1000;
         st.nextAllowedAt = st.lockedUntil;
         this.setState(st, scope);
@@ -636,7 +706,11 @@
           locked: true,
           remainingSeconds: lockoutSec,
           delayMs: lockoutSec * 1000,
-          count: st.failedCount
+          count: st.failedCount,
+          maxAttempts,
+          lockoutSeconds,
+          remainingAttempts: 0,
+          lockoutCount: st.lockoutCount
         };
       }
 
@@ -645,22 +719,31 @@
       this.setState(st, scope);
       return {
         locked: false,
-        remainingAttempts: Math.max(0, this.MAX_FAILED_ATTEMPTS - st.failedCount),
+        remainingAttempts: Math.max(0, maxAttempts - st.failedCount),
+        maxAttempts,
+        lockoutSeconds,
         delayMs,
         remainingSeconds: Math.ceil(delayMs / 1000),
-        count: st.failedCount
+        count: st.failedCount,
+        lockoutCount: st.lockoutCount || 0
       };
     }
 
     static recordSuccess(scope = 'global') {
       const st = this.getState(scope);
       const prevFailures = st.failedCount || 0;
-      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0 }, scope);
+      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0, lockoutCount: 0, lastFailedAt: null }, scope);
       return { previousFailures: prevFailures };
     }
 
     static reset(scope = 'global') {
-      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0 }, scope);
+      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0, lockoutCount: 0, lastFailedAt: null }, scope);
+    }
+
+    static unlockUser(identifier) {
+      const scope = this.normalizeUserScope(identifier);
+      this.reset(scope);
+      return { unlocked: true, scope };
     }
   }
 
@@ -2648,6 +2731,26 @@
   class ServerAuthClient {
     static _statusCache = null;
 
+    static isProductionHost() {
+      try {
+        if (typeof window === 'undefined' || !window.location) return false;
+        const host = String(window.location.hostname || '').toLowerCase();
+        const proto = String(window.location.protocol || '').toLowerCase();
+        if (!host || proto === 'file:') return false;
+        return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1';
+      } catch (_) {
+        return false;
+      }
+    }
+
+    static isServerAuthActive() {
+      return Boolean(this._statusCache && this._statusCache.serverAuth === true && this._statusCache.configured === true);
+    }
+
+    static isDemoOnlyMode() {
+      return !this.isServerAuthActive();
+    }
+
     static async _fetchJson(url, options = {}) {
       const resp = await fetch(url, {
         credentials: 'same-origin',
@@ -2703,11 +2806,98 @@
           ok: false,
           status: res.status,
           code: res.data.code || 'INVALID_CREDENTIALS',
+          attemptsUsed: Number.isFinite(res.data.attemptsUsed) ? res.data.attemptsUsed : null,
+          maxAttempts: Number.isFinite(res.data.maxAttempts) ? res.data.maxAttempts : 5,
+          remainingAttempts: Number.isFinite(res.data.remainingAttempts) ? res.data.remainingAttempts : null,
           remainingSeconds: res.data.remainingSeconds || 0,
           error: res.data.error || 'Invalid username or password.'
         };
       } catch (_) {
         return { serverUnavailable: true };
+      }
+    }
+
+    static async unlockUser(username) {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'unlock', username })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async updateUserAttemptPolicy(user, { max_login_attempts, lockout_seconds }) {
+      try {
+        if (!user || !user.id) return { ok: false, serverUnavailable: true };
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: user.id,
+            name: user.name,
+            email: user.email || '',
+            role: user.role,
+            active: user.active !== false,
+            max_login_attempts,
+            lockout_seconds
+          })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), user: res.data && res.data.user, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async listUsers() {
+      try {
+        const res = await this._fetchJson('/api/auth/users', { method: 'GET' });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), users: (res.data && res.data.users) || [], error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async saveUser(payload) {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify(payload || {})
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), status: res.status, user: res.data && res.data.user, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async deleteUser(id) {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'DELETE',
+          body: JSON.stringify({ id })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), status: res.status, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async revokeAllSessions() {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'revoke_all_sessions' })
+        });
+        if (res.status === 404) return { ok: false, serverUnavailable: true };
+        return { ok: Boolean(res.ok && res.data && res.data.ok), status: res.status, error: (res.data && res.data.error) || '' };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
       }
     }
 
@@ -2939,10 +3129,16 @@
       const taxUsd = Number(inv.tax_usd || 0);
       const refundedUsd = Number(inv.refunded_usd || 0);
       const isTaxInvoice = taxUsd > 0 || Boolean(s.vat_enabled && inv.tax_rate_percent > 0);
+      const isKh = (typeof i18n !== 'undefined' && i18n.getLanguage) ? i18n.getLanguage() === 'kh' : false;
       const statusColor = inv.status === 'CANCELLED' ? '#b91c1c'
         : (inv.payment_status === 'PAID' ? '#047857' : (inv.payment_status === 'PARTIAL' ? '#b45309' : '#b91c1c'));
-      const statusText = inv.status === 'CANCELLED' ? 'VOIDED / លុបចោល'
-        : (refundedUsd > 0 ? `${inv.payment_status} (REFUNDED $${refundedUsd.toFixed(2)})` : inv.payment_status);
+      const payLabelMap = isKh
+        ? { PAID: 'បានទូទាត់', PARTIAL: 'ទូទាត់ខ្លះ', UNPAID: 'មិនទាន់ទូទាត់', CANCELLED: 'បានមោឃៈ' }
+        : { PAID: 'Paid', PARTIAL: 'Partial', UNPAID: 'Unpaid', CANCELLED: 'Voided' };
+      const basePayStatus = inv.status === 'CANCELLED' ? 'CANCELLED' : String(inv.payment_status || 'UNPAID').toUpperCase();
+      const statusText = refundedUsd > 0 && basePayStatus !== 'CANCELLED'
+        ? `${payLabelMap[basePayStatus] || basePayStatus} (${isKh ? 'សងវិញ' : 'Refunded'} $${refundedUsd.toFixed(2)})`
+        : (payLabelMap[basePayStatus] || basePayStatus);
 
       const rowsHtml = (inv.items || []).map((item, idx) => {
         const dims = (item.width_meters && item.height_meters)
@@ -3794,6 +3990,17 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
 /* ==========================================================================
    CAMBODIA PRINT & FRAME PRO - STANDALONE COMPILATION BUNDLE
    Zero-dependency, runs on file:// and http:// in all modern browsers.
@@ -3844,7 +4051,8 @@
       timeout_15m: "15 Minutes",
       enter_pin: "Enter PIN",
       pin_placeholder: "4-digit PIN",
-      sign_out: "Lock / Sign Out",
+      sign_out: "Sign Out",
+      btn_logout: "Sign Out",
       light_mode: "Light Mode",
       dark_mode: "Dark Mode",
       search_placeholder: "Search products, frames, banners...",
@@ -3956,10 +4164,30 @@
       inv_reprint: "Reprint Receipt",
       inv_view_details: "View Details",
       inv_details_title: "Invoice Details & Historical Line Breakdown",
+      inv_payment_status: "Payment Status",
+      inv_production_status: "Production Status",
+      inv_all: "All Invoices",
+      inv_subtitle: "Sales invoices, receipts, payment and production records",
+      inv_col_datetime: "Date & Time",
+      inv_col_customer: "Customer",
+      inv_col_cashier: "Cashier",
+      inv_col_items: "Items",
+      inv_col_total: "Total ($)",
+      inv_col_paid: "Paid",
+      inv_col_balance: "Balance",
+      inv_btn_view: "View",
+      inv_empty: "No invoices found matching your criteria.",
       inv_status_paid: "Paid",
       inv_status_partial: "Partial",
       inv_status_unpaid: "Unpaid",
-      inv_status_cancelled: "Void / Cancelled",
+      inv_status_cancelled: "Voided",
+      pos_checkout_empty_hint: "Add an item to continue",
+      pos_checkout_locked_hint: "Register is signed out. Sign in to continue.",
+      pos_checkout_no_perm_hint: "Your role cannot complete sales.",
+      pos_checkout_invalid_deposit_hint: "Deposit cannot exceed the order total.",
+      dash_debtor_invoices: "unpaid invoices",
+      dash_paid_short: "Paid",
+      dash_partial_unpaid_short: "Partial/Unpaid",
       inv_void: "Void / Cancel Invoice",
       inv_void_confirm: "Are you sure you want to void this invoice? All deducted stock will be safely returned to physical inventory.",
       inv_void_reason: "Reason for Voiding (Mandatory)",
@@ -4208,8 +4436,8 @@
       prod_stage_pending: "Pending",
       prod_stage_designing: "Designing",
       prod_stage_printing: "Printing",
-      prod_stage_framing: "Framing / Finishing",
-      prod_stage_ready: "Ready for Pickup",
+      prod_stage_framing: "Framing",
+      prod_stage_ready: "Ready",
       prod_stage_picked_up: "Picked Up"
     },
     kh: {
@@ -4250,7 +4478,7 @@
       timeout_15m: "១៥ នាទី",
       enter_pin: "បញ្ចូលលេខកូដសម្ងាត់ PIN",
       pin_placeholder: "កូដ PIN ៤ខ្ទង់",
-      sign_out: "ចាកចេញ / ចាក់សោរ",
+      sign_out: "ចាកចេញ",
       light_mode: "ពន្លឺធម្មតា",
       dark_mode: "ផ្ទៃងងឹត",
       search_placeholder: "ស្វែងរកទំនិញ ស៊ុមរូប បដា អាគ្រីលីក...",
@@ -4362,10 +4590,30 @@
       inv_reprint: "បោះពុម្ពឡើងវិញ",
       inv_view_details: "មើលលម្អិត",
       inv_details_title: "ព័ត៌មានលម្អិត & ប្រវត្តិមុខទំនិញក្នុងវិក្កយបត្រ",
-      inv_status_paid: "បានទូទាត់គ្រប់",
-      inv_status_partial: "នៅខ្វះខ្លះ",
+      inv_payment_status: "ស្ថានភាពទូទាត់",
+      inv_production_status: "ស្ថានភាពផលិតកម្ម",
+      inv_all: "វិក្កយបត្រទាំងអស់",
+      inv_subtitle: "ប្រវត្តិវិក្កយបត្រ បង្កាន់ដៃ ការទូទាត់ និងស្ថានភាពផលិតកម្ម",
+      inv_col_datetime: "កាលបរិច្ឆេទ",
+      inv_col_customer: "អតិថិជន",
+      inv_col_cashier: "បេឡា",
+      inv_col_items: "ទំនិញ",
+      inv_col_total: "សរុប ($)",
+      inv_col_paid: "បានបង់",
+      inv_col_balance: "នៅខ្វះ",
+      inv_btn_view: "មើល",
+      inv_empty: "មិនមានវិក្កយបត្រត្រូវនឹងការស្វែងរកទេ។",
+      inv_status_paid: "បានទូទាត់",
+      inv_status_partial: "ទូទាត់ខ្លះ",
       inv_status_unpaid: "មិនទាន់ទូទាត់",
-      inv_status_cancelled: "បានលុបចោល / មោឃៈ",
+      inv_status_cancelled: "បានមោឃៈ",
+      pos_checkout_empty_hint: "សូមបន្ថែមទំនិញដើម្បីបន្ត",
+      pos_checkout_locked_hint: "បញ្ជរត្រូវបានចាកចេញ។ សូមចូលគណនីដើម្បីបន្ត។",
+      pos_checkout_no_perm_hint: "តួនាទីរបស់អ្នកមិនមានសិទ្ធិបញ្ចប់ការលក់ទេ។",
+      pos_checkout_invalid_deposit_hint: "ប្រាក់កក់មិនអាចលើសពីតម្លៃសរុបទេ។",
+      dash_debtor_invoices: "វិក្កយបត្រនៅជំពាក់",
+      dash_paid_short: "បានទូទាត់",
+      dash_partial_unpaid_short: "ទូទាត់ខ្លះ/មិនទាន់បង់",
       inv_void: "ទុកជាមោឃៈ / លុបចោលវិក្កយបត្រ",
       inv_void_confirm: "តើអ្នកប្រាកដជាចង់ទុកវិក្កយបត្រនេះជាមោឃៈឬទេ? សម្ភារៈស្តុកទាំងអស់នឹងត្រូវបញ្ចូលមកវិញដោយស្វ័យប្រវត្តិ។",
       inv_void_reason: "មូលហេតុនៃការទុកជាមោឃៈ (ចាំបាច់)",
@@ -4558,8 +4806,8 @@
       prod_stage_designing: "កំពុងឌីហ្សាញ",
       prod_stage_printing: "កំពុងព្រីន",
       prod_stage_framing: "កំពុងផ្គុំស៊ុម",
-      prod_stage_ready: "រួចរាល់ (អាចមកយកបាន)",
-      prod_stage_picked_up: "ភ្ញៀវមកយករួច"
+      prod_stage_ready: "រួចរាល់",
+      prod_stage_picked_up: "បានយករួច"
     }
   };
 
@@ -4730,13 +4978,29 @@
     static MAX_FAILED_ATTEMPTS = _SEC.BruteForceService.MAX_FAILED_ATTEMPTS;
     static LOCKOUT_SECONDS = _SEC.BruteForceService.BASE_LOCKOUT_SECONDS;
 
+    static sanitizePolicy(policy = {}) { return _SEC.BruteForceService.sanitizePolicy(policy); }
+    static normalizeUserScope(identifier) { return _SEC.BruteForceService.normalizeUserScope(identifier); }
     static getState(scope = 'global') { return _SEC.BruteForceService.getState(scope); }
     static setState(state, scope = 'global') { return _SEC.BruteForceService.setState(state, scope); }
+    static getSummary(scope = 'global', policy = {}) { return _SEC.BruteForceService.getSummary(scope, policy); }
+    static getAllUserStatuses() { return _SEC.BruteForceService.getAllUserStatuses(); }
     static reset(scope = 'global') { return _SEC.BruteForceService.reset(scope); }
     static isLockedOut(scope = 'global') { return _SEC.BruteForceService.getLockoutRemaining(scope); }
 
-    static recordFailure(scope = 'global') {
-      const res = _SEC.BruteForceService.recordFailure(scope);
+    static unlockUser(identifier, actor = null) {
+      const res = _SEC.BruteForceService.unlockUser(identifier);
+      SecurityAuditLog.logEvent(
+        'ACCOUNT_UNLOCKED_BY_ADMIN',
+        'WARN',
+        `Login lockout and failed attempt counter cleared for "${identifier}".`,
+        actor ? actor.id : null,
+        actor ? actor.role : null
+      );
+      return res;
+    }
+
+    static recordFailure(scope = 'global', policy = {}) {
+      const res = _SEC.BruteForceService.recordFailure(scope, policy);
       if (res.locked) {
         SecurityAuditLog.logEvent(
           'TERMINAL_LOCKOUT_TRIGGERED',
@@ -6069,7 +6333,27 @@
 
   class LocalStorageRepository {
     constructor() {
+      this.scrubLegacyDefaultCredentials();
       this.initDefaultData();
+    }
+
+    scrubLegacyDefaultCredentials() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.USERS);
+        if (!raw) return;
+        const users = JSON.parse(raw);
+        if (!Array.isArray(users)) return;
+        const legacySeedIds = new Set(['usr_superadmin', 'usr_admin', 'usr_cashier', 'usr_stock']);
+        const filtered = users.filter(u => {
+          if (!u) return false;
+          const isLegacySeed = legacySeedIds.has(String(u.id || ''));
+          const isLegacySha256 = /^[0-9a-f]{64}$/i.test(String(u.pin_hash || '').trim());
+          return !(isLegacySeed && isLegacySha256);
+        });
+        if (filtered.length !== users.length) {
+          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(filtered));
+        }
+      } catch (_) {}
     }
 
     initDefaultData(force = false) {
@@ -6746,10 +7030,10 @@
       if (promptConfirm) {
         const isKh = i18n.getLanguage() === 'kh';
         const ok = await UIModal.confirm({
-          title: isKh ? 'ចាកចេញ / ចាក់សោ POS?' : 'Log Out / Lock POS?',
-          message: isKh ? 'តើអ្នកប្រាកដជាចង់ចាកចេញពីប្រព័ន្ធ POS មែនទេ?' : 'Are you sure you want to log out of the POS system?',
-          icon: '🔒',
-          confirmText: isKh ? 'ចាកចេញ' : 'Log Out',
+          title: isKh ? 'ចាកចេញពីប្រព័ន្ធ?' : 'Sign Out?',
+          message: isKh ? 'តើអ្នកប្រាកដជាចង់ចាកចេញពី Cambodia Print & Frame Pro មែនទេ?' : 'Are you sure you want to sign out of Cambodia Print & Frame Pro?',
+          icon: '🚪',
+          confirmText: isKh ? 'ចាកចេញ' : 'Sign Out',
           cancelText: isKh ? 'បោះបង់' : 'Cancel',
           danger: true
         });
@@ -7153,19 +7437,31 @@
     }
 
     async verifyAndSwitchUser(enteredPin, targetUserId = null) {
-      const scope = targetUserId ? `user:${targetUserId}` : 'global';
-      const lockRemain = BruteForceDefender.isLockedOut(scope) || BruteForceDefender.isLockedOut('global');
+      const matchedTarget = targetUserId
+        ? this.users.find(x => (x.id === targetUserId || x.username === targetUserId) && x.active)
+        : null;
+      const scope = matchedTarget
+        ? BruteForceDefender.normalizeUserScope(matchedTarget.username || matchedTarget.id)
+        : (targetUserId ? BruteForceDefender.normalizeUserScope(targetUserId) : 'global');
+      const targetPolicy = this.getUserLoginPolicy(matchedTarget || targetUserId);
+      const lockRemain = BruteForceDefender.isLockedOut(scope) || (scope === 'global' ? BruteForceDefender.isLockedOut('global') : 0);
       if (lockRemain > 0) {
+        const isKh = i18n.getLanguage() === 'kh';
         return {
           success: false,
           locked: true,
+          attemptsUsed: targetPolicy.maxAttempts,
+          maxAttempts: targetPolicy.maxAttempts,
+          remainingAttempts: 0,
           remainingSeconds: lockRemain,
-          message: `Account temporarily locked. Try again in ${lockRemain}s.`
+          message: isKh
+            ? `គណនីត្រូវបានចាក់សោរបណ្តោះអាសន្ន។ សូមព្យាយាមម្តងទៀតក្នុង ${lockRemain} វិនាទី។`
+            : `Account temporarily locked. Try again in ${lockRemain}s.`
         };
       }
 
       if (targetUserId) {
-        const u = this.users.find(x => (x.id === targetUserId || x.username === targetUserId) && x.active);
+        const u = matchedTarget;
         if (u) {
           const check = await SecurityUtil.verifyPinDetailed(enteredPin, u.pin_hash);
           if (check && check.valid) {
@@ -7187,13 +7483,24 @@
             await this.setCurrentUser(u);
             return { success: true, user: u };
           }
-          const bf = BruteForceDefender.recordFailure(scope);
+          const bf = BruteForceDefender.recordFailure(scope, targetPolicy);
           const isKh = i18n.getLanguage() === 'kh';
+          const remAtt = bf.remainingAttempts !== undefined ? bf.remainingAttempts : Math.max(0, targetPolicy.maxAttempts - bf.count);
+          const maxAtt = bf.maxAttempts || targetPolicy.maxAttempts;
           return {
             success: false,
             locked: bf.locked,
+            attemptsUsed: bf.count,
+            maxAttempts: maxAtt,
+            remainingAttempts: remAtt,
             remainingSeconds: bf.remainingSeconds,
-            message: isKh ? 'កូដ PIN មិនត្រឹមត្រូវសម្រាប់គណនីនេះទេ។' : 'Invalid PIN for selected user.'
+            message: bf.locked
+              ? (isKh
+                ? `🔒 គណនី "${u.username}" ត្រូវបានចាក់សោរ ${bf.remainingSeconds} វិនាទី ដោយសារខុស ${bf.count}/${maxAtt} ដង!`
+                : `🔒 Account "${u.username}" locked for ${bf.remainingSeconds}s after ${bf.count}/${maxAtt} failed attempts!`)
+              : (isKh
+                ? `⚠️ កូដ PIN មិនត្រឹមត្រូវសម្រាប់ "${u.username}"! (ខុស ${bf.count}/${maxAtt} — នៅសល់ ${remAtt} ដងទៀត)`
+                : `⚠️ Invalid PIN for "${u.username}"! (Attempt ${bf.count}/${maxAtt} — ${remAtt} remaining)`)
           };
         }
       }
@@ -7247,6 +7554,80 @@
       };
     }
 
+    getUserLoginPolicy(userOrIdentifier = null) {
+      let user = null;
+      if (userOrIdentifier && typeof userOrIdentifier === 'object') {
+        user = userOrIdentifier;
+      } else if (userOrIdentifier) {
+        const q = String(userOrIdentifier).trim().toLowerCase();
+        user = (this.users || []).find(u =>
+          (u.username && u.username.toLowerCase() === q) ||
+          (u.email && u.email.toLowerCase() === q) ||
+          (u.id && u.id.toLowerCase() === q)
+        ) || null;
+      }
+      return BruteForceDefender.sanitizePolicy(user || {});
+    }
+
+    async updateUserLoginPolicy(userId, { max_login_attempts, lockout_seconds, resetAttempts = false } = {}) {
+      if (!AuthService.hasPermission('MANAGE_USERS') && AuthService.getRole() !== 'SUPER_ADMIN' && AuthService.getRole() !== 'ADMIN') {
+        return { success: false, reason: 'UNAUTHORIZED' };
+      }
+      const idx = this.users.findIndex(u => u.id === userId || u.username === userId);
+      if (idx === -1) return { success: false, reason: 'USER_NOT_FOUND' };
+      const existing = this.users[idx];
+      if (existing.role === 'SUPER_ADMIN' && AuthService.getRole() !== 'SUPER_ADMIN') {
+        return { success: false, reason: 'SUPER_ADMIN_ONLY' };
+      }
+
+      const prevPolicy = BruteForceDefender.sanitizePolicy(existing);
+      const nextPolicy = BruteForceDefender.sanitizePolicy({
+        max_login_attempts: max_login_attempts !== undefined ? max_login_attempts : existing.max_login_attempts,
+        lockout_seconds: lockout_seconds !== undefined ? lockout_seconds : existing.lockout_seconds
+      });
+
+      this.users[idx] = {
+        ...existing,
+        max_login_attempts: nextPolicy.maxAttempts,
+        lockout_seconds: nextPolicy.lockoutSeconds,
+        updated_at: new Date().toISOString()
+      };
+
+      if (this.currentUser && this.currentUser.id === existing.id) {
+        this.currentUser = this.users[idx];
+      }
+
+      if (resetAttempts) {
+        BruteForceDefender.unlockUser(existing.username || existing.id, this.currentUser);
+      }
+
+      repo.saveUsers(this.users);
+      SecurityAuditLog.record({
+        action: 'USER_LOGIN_POLICY_UPDATED',
+        entityType: 'USER',
+        entityId: existing.id,
+        actor: this.currentUser,
+        previousValues: { max_login_attempts: prevPolicy.maxAttempts, lockout_seconds: prevPolicy.lockoutSeconds },
+        updatedValues: { max_login_attempts: nextPolicy.maxAttempts, lockout_seconds: nextPolicy.lockoutSeconds, resetAttempts: Boolean(resetAttempts) },
+        reason: `Updated login attempt limit for "${existing.username}" to ${nextPolicy.maxAttempts} attempts / ${nextPolicy.lockoutSeconds}s lockout`,
+        result: 'SUCCESS'
+      });
+
+      if (_SEC && _SEC.ServerAuthClient && typeof _SEC.ServerAuthClient.updateUserAttemptPolicy === 'function') {
+        await _SEC.ServerAuthClient.updateUserAttemptPolicy(this.users[idx], {
+          max_login_attempts: nextPolicy.maxAttempts,
+          lockout_seconds: nextPolicy.lockoutSeconds
+        });
+        if (resetAttempts && typeof _SEC.ServerAuthClient.unlockUser === 'function') {
+          await _SEC.ServerAuthClient.unlockUser(existing.username);
+        }
+      }
+
+      this.emit('users:updated', { users: this.users });
+      this.triggerAutoSync();
+      return { success: true, user: this.users[idx], policy: nextPolicy };
+    }
+
     async saveUser(userData) {
       if (!AuthService.hasPermission('MANAGE_USERS')) return { success: false, reason: 'UNAUTHORIZED' };
       const isNew = !userData.id;
@@ -7258,6 +7639,7 @@
           return { success: false, reason: 'WEAK_CREDENTIAL', message: strength.error };
         }
         const pinHash = await SecurityUtil.hashPin(userData.pin);
+        const policy = BruteForceDefender.sanitizePolicy(userData);
         const newUser = {
           id: `usr_${Date.now()}`,
           username: userData.username.toLowerCase().trim(),
@@ -7265,6 +7647,8 @@
           role: userData.role || 'CASHIER',
           email: (userData.email || '').trim(),
           pin_hash: pinHash,
+          max_login_attempts: policy.maxAttempts,
+          lockout_seconds: policy.lockoutSeconds,
           active: userData.active !== false,
           created_at: now,
           updated_at: now
@@ -7287,6 +7671,10 @@
         }
 
         const roleChanged = existing.role !== userData.role;
+        const policy = BruteForceDefender.sanitizePolicy({
+          max_login_attempts: userData.max_login_attempts !== undefined ? userData.max_login_attempts : existing.max_login_attempts,
+          lockout_seconds: userData.lockout_seconds !== undefined ? userData.lockout_seconds : existing.lockout_seconds
+        });
 
         this.users[idx] = {
           ...existing,
@@ -7295,6 +7683,8 @@
           role: userData.role !== undefined ? userData.role : existing.role,
           email: userData.email !== undefined ? userData.email.trim() : (existing.email || ''),
           pin_hash: pinHash,
+          max_login_attempts: policy.maxAttempts,
+          lockout_seconds: policy.lockoutSeconds,
           active: userData.active !== undefined ? userData.active : existing.active,
           updated_at: now
         };
@@ -8945,6 +9335,8 @@
           }
         }
 
+        invoice.has_tracked_stock = deductionResult.movements.length > 0;
+        invoice.stock_deduction_movement_ids = deductionResult.movements.map(m => m.id);
         this.materials = deductionResult.updatedMaterials;
         this.movements.unshift(...deductionResult.movements);
         this.invoices.unshift(invoice);
@@ -9315,14 +9707,16 @@
       if (inv.status === 'CANCELLED' || inv.stock_restored === true) {
         return { success: false, reason: 'ALREADY_CANCELLED' };
       }
-      inv.stock_restored = true;
       inv.void_approved_by = approver ? { id: approver.id, name: approver.name, role: approver.role } : null;
       reason = cleanReason;
 
       const now = new Date().toISOString();
       const returnMovements = [];
+      let legacyMissingMovement = false;
+      let legacyWarning = '';
 
-      // Find all movements created for this invoice and reverse them precisely
+      // Restore strictly from original SALE_DEDUCTION movements recorded at checkout time
+      // (guarantees exact restoration even if product setup/materials/wastage changed afterward)
       const saleMovements = this.movements.filter(m => m.reference_id === inv.id && m.movement_type === 'SALE_DEDUCTION');
 
       if (saleMovements.length > 0) {
@@ -9330,7 +9724,8 @@
           const matIndex = this.materials.findIndex(m => m.id === sm.material_id);
           if (matIndex === -1) continue;
           const mat = { ...this.materials[matIndex] };
-          const unitsToReturn = Math.abs(sm.quantity_changed);
+          const unitsToReturn = Math.abs(Number(sm.quantity_changed) || 0);
+          if (unitsToReturn <= 0) continue;
           const qtyBefore = mat.current_stock;
           const qtyAfter = Math.round((qtyBefore + unitsToReturn) * 100) / 100;
           mat.current_stock = qtyAfter;
@@ -9350,81 +9745,42 @@
             user_id: this.currentUser ? this.currentUser.id : 'admin',
             reason: `Returned stock from Voided Invoice #${inv.id}: ${reason || 'Invoice cancelled'}`,
             reference_id: inv.id,
+            original_movement_id: sm.id,
             created_at: now
           });
         }
+        inv.stock_restored = true;
+        inv.legacy_missing_stock_movement = false;
+        inv.stock_restoration_status = 'RESTORED_FROM_MOVEMENTS';
+      } else if (inv.has_tracked_stock === false) {
+        // Verified non-tracked service sale (genuinely had zero stock deducted at sale time)
+        inv.stock_restored = true;
+        inv.legacy_missing_stock_movement = false;
+        inv.stock_restoration_status = 'NO_STOCK_DEDUCTED';
       } else {
-        // Fallback for older items without movement reference
-        for (const item of inv.items) {
-          if (Array.isArray(item.components)) {
-            for (const comp of item.components) {
-              const matIndex = this.materials.findIndex(m => m.id === comp.material_id);
-              if (matIndex === -1) continue;
-              const mat = { ...this.materials[matIndex] };
-              const unitsReturned = (parseFloat(comp.qty) || 1) * (parseInt(item.quantity, 10) || 1);
-              const qtyBefore = mat.current_stock;
-              const qtyAfter = Math.round((qtyBefore + unitsReturned) * 100) / 100;
-              mat.current_stock = qtyAfter;
-              mat.updated_at = now;
-              this.materials[matIndex] = mat;
-
-              returnMovements.push({
-                id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-                timestamp: now,
-                material_id: mat.id,
-                material_name_en: mat.name_en,
-                material_name_kh: mat.name_kh,
-                movement_type: 'STOCK_IN',
-                quantity_before: qtyBefore,
-                quantity_changed: unitsReturned,
-                quantity_after: qtyAfter,
-                user_id: this.currentUser ? this.currentUser.id : 'admin',
-                reason: `Returned component stock from Voided Invoice #${inv.id}: ${reason}`,
-                reference_id: inv.id,
-                created_at: now
-              });
-            }
-          } else {
-            const product = this.products.find(p => p.id === item.product_id);
-            if (!product || !product.track_stock || !product.linked_material_id) continue;
-            const matIndex = this.materials.findIndex(m => m.id === product.linked_material_id);
-            if (matIndex === -1) continue;
-
-            const mat = { ...this.materials[matIndex] };
-            const qty = parseInt(item.quantity, 10) || 1;
-            let unitsReturned = qty * (product.stock_deduction_qty || 1);
-            if (item.pricing_type === 'AREA_BASED') {
-              const area = item.area_sqm || (item.width_meters * item.height_meters) || 1;
-              unitsReturned = Math.round(area * (product.stock_deduction_qty || 1) * qty * 100) / 100;
-            }
-
-            const qtyBefore = mat.current_stock;
-            const qtyAfter = Math.round((qtyBefore + unitsReturned) * 100) / 100;
-            mat.current_stock = qtyAfter;
-            mat.updated_at = now;
-            this.materials[matIndex] = mat;
-
-            returnMovements.push({
-              id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-              timestamp: now,
-              material_id: mat.id,
-              material_name_en: mat.name_en,
-              material_name_kh: mat.name_kh,
-              movement_type: 'STOCK_IN',
-              quantity_before: qtyBefore,
-              quantity_changed: unitsReturned,
-              quantity_after: qtyAfter,
-              user_id: this.currentUser ? this.currentUser.id : 'admin',
-              reason: `Returned stock from Voided Invoice #${inv.id}: ${reason}`,
-              reference_id: inv.id,
-              created_at: now
-            });
-          }
-        }
+        // LEGACY SALE WITHOUT ORIGINAL STOCK MOVEMENT RECORD:
+        // Never guess quantities from current product config — flag for manual inventory review.
+        legacyMissingMovement = true;
+        legacyWarning = (typeof i18n !== 'undefined' && i18n.getLanguage() === 'kh')
+          ? 'វិក្កយបត្រចាស់នេះមិនមានកំណត់ត្រាកាត់ស្តុកដើមទេ។ ប្រព័ន្ធមិនទាយចំនួនស្តុកឡើយ — សូមពិនិត្យ និងកែស្តុកដោយដៃ។'
+          : 'Legacy sale has no original stock deduction record. Stock was NOT guessed or modified — flagged for manual inventory review.';
+        inv.stock_restored = false;
+        inv.legacy_missing_stock_movement = true;
+        inv.stock_restoration_status = 'LEGACY_MANUAL_REVIEW_REQUIRED';
+        SecurityAuditLog.record({
+          action: 'INVOICE_VOID_LEGACY_NO_MOVEMENT',
+          severity: 'WARN',
+          entityType: 'INVOICE',
+          entityId: inv.id,
+          actor: this.currentUser,
+          reason: 'Voided legacy invoice lacks original SALE_DEDUCTION movement; flagged without guessing stock quantity.',
+          result: 'FLAGGED'
+        });
       }
 
       const paidBeforeVoid = inv.paid_amount_usd || 0;
       inv.status = 'CANCELLED';
+      inv.payment_status = 'CANCELLED';
       inv.cancellation_reason = reason;
       inv.cancelled_at = now;
       inv.cancelled_by = this.currentUser ? this.currentUser.name : 'Admin';
@@ -9473,8 +9829,14 @@
       repo.saveInvoices(this.invoices);
 
       this.emit('inventory:updated', { materials: this.materials });
-      this.emit('invoice:voided', { invoice: inv, movements: returnMovements });
-      return { success: true, invoice: inv };
+      this.emit('invoice:voided', { invoice: inv, movements: returnMovements, legacyMissingMovement });
+      return {
+        success: true,
+        invoice: inv,
+        restoredMovements: returnMovements,
+        legacyMissingMovement,
+        warning: legacyWarning
+      };
     }
 
     deleteInvoice(invoiceId, reason = '') {
@@ -9728,6 +10090,9 @@
     }
 
     async triggerAutoSync() {
+      if (_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isDemoOnlyMode() && _SEC.ServerAuthClient.isProductionHost()) {
+        return { success: false, message: 'Live Google Sheets sync is disabled in Demo-Only public mode.' };
+      }
       const url = (this.settings.google_apps_script_url || '').trim();
       if (!url) {
         this.syncStatus = 'local';
@@ -10219,12 +10584,12 @@
       html += `
         </nav>
         <div class="sidebar-footer">
-          <button type="button" class="sidebar-logout-btn" id="btn-sidebar-logout" title="${i18n.t('btn_logout')}">
+          <button type="button" class="sidebar-logout-btn" id="btn-sidebar-logout" title="${i18n.t('sign_out')}">
             <span class="sidebar-logout-icon">${POS_FEATURES.SidebarIconSet.get('logout')}</span>
-            <span>${i18n.t('btn_logout')} / Lock</span>
+            <span>${i18n.t('sign_out')}</span>
           </button>
           <div class="sidebar-footer-row">
-            <div class="version-info">PrintPro v2.0 • Cambodia</div>
+            <div class="version-info">Cambodia Print &amp; Frame Pro</div>
             <div class="version-info">KHR: ${store.settings.exchange_rate_khr || 4100}៛</div>
           </div>
         </div>
@@ -12694,7 +13059,7 @@
               </div>
               <div class="kpi-value">${todayInvoicesCount}</div>
               <div class="kpi-subtext text-muted">
-                <span>${todayInvoices.filter(i => i.payment_status === 'PAID').length} Paid • ${todayInvoices.filter(i => i.payment_status !== 'PAID').length} Partial/Unpaid</span>
+                <span>${todayInvoices.filter(i => i.payment_status === 'PAID').length} ${i18n.t('dash_paid_short')} • ${todayInvoices.filter(i => i.payment_status !== 'PAID').length} ${i18n.t('dash_partial_unpaid_short')}</span>
               </div>
             </div>
 
@@ -12705,7 +13070,7 @@
               </div>
               <div class="kpi-value text-danger">$${totalDebtUSD.toFixed(2)}</div>
               <div class="kpi-subtext text-muted">
-                <span>${debtInvoices.length} debtor invoices</span>
+                <span>${debtInvoices.length} ${i18n.t('dash_debtor_invoices')}</span>
               </div>
             </div>
 
@@ -13160,8 +13525,8 @@
                         <td class="font-bold">${inv.grand_total_usd.toFixed(2)}</td>
                         <td class="text-success">${inv.paid_amount_usd.toFixed(2)}</td>
                         <td>
-                          <span class="badge badge-${inv.payment_status === 'PAID' ? 'success' : inv.payment_status === 'PARTIAL' ? 'warning' : 'danger'}">
-                            ${inv.payment_status}
+                          <span class="badge badge-${inv.payment_status === 'PAID' ? 'success' : inv.payment_status === 'PARTIAL' ? 'warning' : inv.payment_status === 'CANCELLED' ? 'neutral' : 'danger'}">
+                            ${i18n.t(`inv_status_${String(inv.payment_status || 'unpaid').toLowerCase()}`)}
                           </span>
                         </td>
                       </tr>
@@ -13375,7 +13740,7 @@
 
           <button class="mobile-cart-toggle-btn" id="btn-mobile-cart-toggle">
             <span>🛒</span>
-            <span id="mobile-cart-count">0 items</span>
+            <span id="mobile-cart-count">${i18n.getLanguage() === 'kh' ? '0 មុខ' : '0 items'}</span>
             <span id="mobile-cart-total" style="font-size: 13px;">$0.00</span>
           </button>
         </div>
@@ -13391,9 +13756,22 @@
       const bar = this.container.querySelector('#pos-category-bar');
       if (!bar) return;
 
-      const categories = store.categories.filter(c => c.active);
+      const sellableProducts = store.products.filter(p => p && p.is_active !== false);
+      const sellableCategories = store.categories
+        .filter(c => c && c.active !== false)
+        .map(cat => ({
+          cat,
+          count: sellableProducts.filter(p => p.category_id === cat.id).length
+        }))
+        .filter(entry => entry.count > 0);
+
+      // If previously selected category now has zero sellable items, reset cleanly to ALL
+      if (this.selectedCategoryId !== 'ALL' && !sellableCategories.some(e => e.cat.id === this.selectedCategoryId)) {
+        this.selectedCategoryId = 'ALL';
+      }
+
       const isKhmer = i18n.getLanguage() === 'kh';
-      const totalActiveProducts = store.products.filter(p => p.is_active).length;
+      const totalActiveProducts = sellableProducts.length;
 
       let html = `
         <button class="category-pill ${this.selectedCategoryId === 'ALL' ? 'active' : ''}" data-cat="ALL">
@@ -13403,8 +13781,7 @@
         </button>
       `;
 
-      categories.forEach(cat => {
-        const count = store.products.filter(p => p.is_active && p.category_id === cat.id).length;
+      sellableCategories.forEach(({ cat, count }) => {
         const activeClass = this.selectedCategoryId === cat.id ? 'active' : '';
         html += `
           <button class="category-pill ${activeClass}" data-cat="${cat.id}">
@@ -13633,9 +14010,10 @@
               </div>
             </div>
           </div>
-          <button class="btn btn-primary btn-lg w-full btn-checkout-action" disabled id="btn-complete-sale">
+          <button class="btn btn-primary btn-lg w-full btn-checkout-action" disabled id="btn-complete-sale" aria-describedby="pos-checkout-hint">
             <span class="btn-checkout-text">${i18n.t('pos_complete_sale')}</span>
           </button>
+          <div id="pos-checkout-hint" class="pos-checkout-hint" role="status">${i18n.t('pos_checkout_empty_hint')}</div>
         `;
         this.bindCartEvents();
         return;
@@ -13757,11 +14135,17 @@
           </div>
         </div>
 
+        ${(() => {
+          let disabledReason = '';
+          if (AuthService.isLocked) disabledReason = i18n.t('pos_checkout_locked_hint');
+          else if (!AuthService.hasPermission('POS_SELL')) disabledReason = i18n.t('pos_checkout_no_perm_hint');
+          else if (Number(totals.deposit_usd || 0) > Number(totals.grand_total_usd || 0) + 0.001) disabledReason = i18n.t('pos_checkout_invalid_deposit_hint');
+          return `
         <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 8px; align-items: stretch;">
-          <button type="button" class="btn btn-outline font-bold" id="btn-save-quotation" style="border-color: #0284c7; color: #0284c7; font-size: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px;" title="Save Estimate / Quotation (គ្មានការកាត់ស្តុក)">
+          <button type="button" class="btn btn-outline font-bold" id="btn-save-quotation" style="border-color: #0284c7; color: #0284c7; font-size: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px;" title="${isKhmer ? 'រក្សាទុកសម្រង់តម្លៃ (មិនកាត់ស្តុក)' : 'Save Estimate / Quotation (no stock deduction)'}">
             <span>📄 ${isKhmer ? 'សម្រង់តម្លៃ' : 'Quote'}</span>
           </button>
-          <button class="btn btn-primary btn-lg w-full btn-checkout-action" id="btn-complete-sale">
+          <button class="btn btn-primary btn-lg w-full btn-checkout-action" id="btn-complete-sale" ${disabledReason ? 'disabled aria-describedby="pos-checkout-hint"' : ''}>
             <span class="btn-checkout-icon">
               <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="20 6 9 17 4 12"></polyline>
@@ -13771,6 +14155,9 @@
             <span class="btn-checkout-badge">$${totals.grand_total_usd.toFixed(2)}</span>
           </button>
         </div>
+        ${disabledReason ? `<div id="pos-checkout-hint" class="pos-checkout-hint is-error" role="status">${SecurityUtil.escapeHtml(disabledReason)}</div>` : ''}
+          `;
+        })()}
       `;
 
       this.bindCartEvents();
@@ -15313,10 +15700,10 @@
           <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
             <div>
               <h1 style="font-size: 22px; font-weight: 800; color: var(--text-main);">${i18n.t('inv_title')}</h1>
-              <p class="text-muted" style="font-size: 13px;">Historical sales invoices, receipts, and payment records</p>
+              <p class="text-muted" style="font-size: 13px;">${i18n.t('inv_subtitle')}</p>
             </div>
             <div style="display: flex; gap: 8px; align-items: center;">
-              <button class="btn btn-outline font-bold" id="btn-sync-invoices-sheets" style="border-color: #0284c7; color: #0284c7; background: rgba(2, 132, 199, 0.06);" title="Sync All Invoices to Google Sheets">
+              <button class="btn btn-outline font-bold" id="btn-sync-invoices-sheets" style="border-color: #0284c7; color: #0284c7; background: rgba(2, 132, 199, 0.06);" title="${i18n.getLanguage() === 'kh' ? 'ធ្វើសមកាលកម្មវិក្កយបត្រទៅ Google Sheets' : 'Sync All Invoices to Google Sheets'}">
                 <span>☁️ ${i18n.getLanguage() === 'kh' ? 'ធ្វើសមកាលកម្មទៅ Google Sheets' : 'Sync Invoices to Google Sheets'} (${store.invoices.length})</span>
               </button>
             </div>
@@ -15326,7 +15713,7 @@
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               ${['ALL', 'PAID', 'PARTIAL', 'UNPAID', 'CANCELLED'].map(st => `
                 <button class="btn btn-sm ${this.statusFilter === st ? 'btn-primary' : 'btn-secondary'}" data-filter-status="${st}">
-                  ${st === 'ALL' ? 'All Invoices' : i18n.t(`inv_status_${st.toLowerCase()}`)}
+                  ${st === 'ALL' ? i18n.t('inv_all') : i18n.t(`inv_status_${st.toLowerCase()}`)}
                 </button>
               `).join('')}
             </div>
@@ -15363,10 +15750,11 @@
         );
       }
 
+      const isKhmer = i18n.getLanguage() === 'kh';
       if (list.length === 0) {
         return `
           <div style="padding: 40px; text-align: center; color: var(--text-muted);">
-            No invoices found matching criteria.
+            ${i18n.t('inv_empty')}
           </div>
         `;
       }
@@ -15376,15 +15764,15 @@
           <thead>
             <tr>
               <th>${i18n.t('inv_number')}</th>
-              <th>Date & Time</th>
-              <th>Customer</th>
-              <th>Cashier</th>
-              <th>Items</th>
-              <th>Total ($)</th>
-              <th>Paid</th>
-              <th>Balance</th>
-              <th>Status</th>
-              <th>Production</th>
+              <th>${i18n.t('inv_col_datetime')}</th>
+              <th>${i18n.t('inv_col_customer')}</th>
+              <th>${i18n.t('inv_col_cashier')}</th>
+              <th>${i18n.t('inv_col_items')}</th>
+              <th>${i18n.t('inv_col_total')}</th>
+              <th>${i18n.t('inv_col_paid')}</th>
+              <th>${i18n.t('inv_col_balance')}</th>
+              <th>${i18n.t('inv_payment_status')}</th>
+              <th>${i18n.t('inv_production_status')}</th>
               <th style="text-align: right;">${i18n.t('inv_action')}</th>
             </tr>
           </thead>
@@ -15392,16 +15780,21 @@
             ${list.map(inv => {
               const dateStr = new Date(inv.created_at).toLocaleDateString();
               const timeStr = new Date(inv.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              const effectivePayStatus = inv.status === 'CANCELLED' ? 'CANCELLED' : (inv.payment_status || 'UNPAID');
+              const prodStageKey = `prod_stage_${String(inv.production_status || 'PENDING').toLowerCase()}`;
               return `
                 <tr>
-                  <td class="font-bold text-primary">${SecurityUtil.escapeHtml(inv.id)}</td>
+                  <td class="font-bold text-primary">
+                    ${SecurityUtil.escapeHtml(inv.id)}
+                    ${inv.legacy_missing_stock_movement ? `<div class="text-xs text-warning" style="margin-top:2px;">⚠️ ${isKhmer ? 'ត្រូវពិនិត្យស្តុកដោយដៃ' : 'Manual stock review'}</div>` : ''}
+                  </td>
                   <td style="font-size: 11.5px; color: var(--text-muted);">${dateStr} ${timeStr}</td>
                   <td>
                     <div class="font-semibold">${SecurityUtil.escapeHtml(inv.customer_name)}</div>
                     ${inv.customer_phone ? `<div class="text-xs text-muted">${SecurityUtil.escapeHtml(inv.customer_phone)}</div>` : ''}
                   </td>
                   <td><span class="badge badge-neutral">${SecurityUtil.escapeHtml(inv.cashier_name)}</span></td>
-                  <td>${inv.items.length} ${Number(inv.items.length) === 1 ? 'item' : 'items'}</td>
+                  <td>${inv.items.length} ${isKhmer ? 'មុខ' : (Number(inv.items.length) === 1 ? 'item' : 'items')}</td>
                   <td>
                     <div class="font-bold">$${inv.grand_total_usd.toFixed(2)}</div>
                     <div class="text-xs text-muted">≈ ${i18n.formatKHR(inv.grand_total_usd, inv.exchange_rate || exchangeRate)}</div>
@@ -15411,22 +15804,22 @@
                     $${inv.balance_due_usd.toFixed(2)}
                   </td>
                   <td>
-                    <span class="badge badge-${inv.payment_status === 'PAID' ? 'success' : inv.payment_status === 'PARTIAL' ? 'warning' : inv.payment_status === 'CANCELLED' ? 'neutral' : 'danger'}">
-                      ${i18n.t(`inv_status_${inv.payment_status.toLowerCase()}`)}
+                    <span class="badge badge-${effectivePayStatus === 'PAID' ? 'success' : effectivePayStatus === 'PARTIAL' ? 'warning' : effectivePayStatus === 'CANCELLED' ? 'neutral' : 'danger'}">
+                      ${i18n.t(`inv_status_${effectivePayStatus.toLowerCase()}`)}
                     </span>
                   </td>
                   <td>
-                    ${inv.status === 'CANCELLED' ? '<span class="badge badge-neutral">VOIDED</span>' : `
-                      <select class="form-select" data-inv-prod-status="${inv.id}" style="font-size: 11px; padding: 2px 6px; height: 28px; min-width: 115px;">
+                    ${inv.status === 'CANCELLED' ? `<span class="badge badge-neutral">${i18n.t('inv_status_cancelled')}</span>` : `
+                      <select class="form-select" data-inv-prod-status="${inv.id}" aria-label="${i18n.t('inv_production_status')}" style="font-size: 11px; padding: 2px 6px; height: 28px; min-width: 120px;">
                         ${['PENDING', 'DESIGNING', 'PRINTING', 'FRAMING', 'READY', 'PICKED_UP'].map(st => `
-                          <option value="${st}" ${(inv.production_status || 'PENDING') === st ? 'selected' : ''}>${st}</option>
+                          <option value="${st}" ${(inv.production_status || 'PENDING') === st ? 'selected' : ''}>${i18n.t(`prod_stage_${st.toLowerCase()}`)}</option>
                         `).join('')}
                       </select>
                     `}
                   </td>
                   <td style="text-align: right;">
                     <div style="display: inline-flex; gap: 4px;">
-                      <button class="btn btn-sm btn-secondary font-bold" data-inspect-invid="${inv.id}" title="View Details">View</button>
+                      <button class="btn btn-sm btn-secondary font-bold" data-inspect-invid="${inv.id}" title="${i18n.t('inv_btn_view')}">${i18n.t('inv_btn_view')}</button>
                       <button class="btn btn-sm btn-secondary font-bold" data-reprint-invid="${inv.id}" title="80mm / A4 Print">🖨️</button>
                       ${(inv.status !== 'CANCELLED' && Number(inv.paid_amount_usd || 0) > Number(inv.refunded_usd || 0)) ? `<button class="btn btn-sm btn-outline font-bold" data-refund-invid="${inv.id}" title="Partial / Full Refund" style="color: #b91c1c; border-color: #fca5a5;">💸</button>` : ''}
                       <button class="btn btn-sm btn-outline font-bold" data-ticket-invid="${inv.id}" title="Workshop Job Ticket" style="color: #b45309; border-color: #f59e0b;">🛠️</button>
@@ -15553,12 +15946,33 @@
             <button class="modal-close-btn" id="btn-close-invdetail">✕</button>
           </div>
           <div class="modal-body" style="display: flex; flex-direction: column; gap: 16px;">
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; background-color: var(--bg-surface-alt); padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--border-color);">
-              <div><span class="text-muted text-xs">Customer:</span> <div class="font-bold">${SecurityUtil.escapeHtml(invoice.customer_name)}</div></div>
-              <div><span class="text-muted text-xs">Phone:</span> <div class="font-bold">${SecurityUtil.escapeHtml(invoice.customer_phone || '-')}</div></div>
-              <div><span class="text-muted text-xs">Cashier:</span> <div class="font-bold">${SecurityUtil.escapeHtml(invoice.cashier_name)}</div></div>
-              <div><span class="text-muted text-xs">Date:</span> <div class="font-bold">${new Date(invoice.created_at).toLocaleString()}</div></div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; background-color: var(--bg-surface-alt); padding: 14px; border-radius: var(--radius-md); border: 1px solid var(--border-color);">
+              <div><span class="text-muted text-xs">${i18n.t('inv_col_customer')}:</span> <div class="font-bold">${SecurityUtil.escapeHtml(invoice.customer_name)}</div></div>
+              <div><span class="text-muted text-xs">${isKhmer ? 'លេខទូរស័ព្ទ' : 'Phone'}:</span> <div class="font-bold">${SecurityUtil.escapeHtml(invoice.customer_phone || '-')}</div></div>
+              <div><span class="text-muted text-xs">${i18n.t('inv_col_cashier')}:</span> <div class="font-bold">${SecurityUtil.escapeHtml(invoice.cashier_name)}</div></div>
+              <div><span class="text-muted text-xs">${i18n.t('inv_col_datetime')}:</span> <div class="font-bold">${new Date(invoice.created_at).toLocaleString()}</div></div>
+              <div>
+                <span class="text-muted text-xs">${i18n.t('inv_payment_status')}:</span>
+                <div style="margin-top: 3px;">
+                  <span class="badge badge-${(invoice.status === 'CANCELLED' || invoice.payment_status === 'CANCELLED') ? 'neutral' : invoice.payment_status === 'PAID' ? 'success' : invoice.payment_status === 'PARTIAL' ? 'warning' : 'danger'}">
+                    ${i18n.t(`inv_status_${(invoice.status === 'CANCELLED' ? 'cancelled' : String(invoice.payment_status || 'unpaid').toLowerCase())}`)}
+                  </span>
+                </div>
+              </div>
+              <div>
+                <span class="text-muted text-xs">${i18n.t('inv_production_status')}:</span>
+                <div style="margin-top: 3px;">
+                  <span class="badge badge-info">
+                    ${invoice.status === 'CANCELLED' ? i18n.t('inv_status_cancelled') : i18n.t(`prod_stage_${String(invoice.production_status || 'PENDING').toLowerCase()}`)}
+                  </span>
+                </div>
+              </div>
             </div>
+            ${invoice.legacy_missing_stock_movement ? `
+              <div style="padding: 10px 12px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 12.5px; font-weight: 600;">
+                ⚠️ ${isKhmer ? 'វិក្កយបត្រចាស់នេះគ្មានកំណត់ត្រាកាត់ស្តុកដើមទេ — សូមពិនិត្យស្តុកដោយដៃ។' : 'Legacy sale without original stock deduction record — manual inventory review required.'}
+              </div>
+            ` : ''}
 
             <div class="table-container" style="border: none;">
               <table class="app-table">
@@ -15727,11 +16141,15 @@
           if (reason && reason.trim()) {
             const res = store.voidInvoice(invoice.id, reason.trim() + ' [Approved by: ' + auth.user.name + ']');
             if (res.success) {
-              UIModal.notify('Invoice has been cancelled and linked stock restocked. Updated in Google Sheets.');
+              if (res.legacyMissingMovement) {
+                UIModal.notify(res.warning || (isKhmer ? 'បានមោឃៈវិក្កយបត្រ ប៉ុន្តែគ្មានកំណត់ត្រាស្តុកដើម — សូមពិនិត្យស្តុកដោយដៃ។' : 'Invoice voided, but legacy stock deduction record was missing — manual stock review required.'), { type: 'warning' });
+              } else {
+                UIModal.notify(isKhmer ? 'បានមោឃៈវិក្កយបត្រ និងសងស្តុកដើមវិញដោយជោគជ័យ!' : 'Invoice voided and original stock deduction restored!', { type: 'success' });
+              }
               close();
               this.render();
             } else {
-              UIModal.notify('Error voiding invoice: ' + res.reason);
+              UIModal.notify((isKhmer ? 'មិនអាចមោឃៈវិក្កយបត្របានទេ: ' : 'Error voiding invoice: ') + res.reason, { type: 'error' });
             }
           }
         };
@@ -18522,7 +18940,17 @@
                       </tr>
                     </thead>
                     <tbody>
-                      ${users.map(u => `
+                      ${users.map(u => {
+                        const userScope = BruteForceDefender.normalizeUserScope(u.username || u.id);
+                        const userPolicy = store.getUserLoginPolicy(u);
+                        const lockInfo = BruteForceDefender.getSummary(userScope, userPolicy);
+                        const isKhStaff = i18n.getLanguage() === 'kh';
+                        const hasSecurityIssue = lockInfo.locked || lockInfo.failedCount > 0;
+                        const canEditThisAttemptLimit = isSuperAdmin || ((AuthService.getRole() === 'ADMIN' || AuthService.hasPermission('MANAGE_USERS')) && u.role !== 'SUPER_ADMIN');
+                        const lockMinLabel = userPolicy.lockoutSeconds >= 60 && userPolicy.lockoutSeconds % 60 === 0
+                          ? `${userPolicy.lockoutSeconds / 60}m`
+                          : `${userPolicy.lockoutSeconds}s`;
+                        return `
                         <tr>
                           <td>
                             <div class="font-bold text-main">${SecurityUtil.escapeHtml(u.name)}</div>
@@ -18545,6 +18973,24 @@
                             <span class="badge badge-neutral" style="font-family: monospace;">
                               ${u.pin_hash && u.pin_hash.startsWith('pbkdf2_sha256$') ? '🔒 PBKDF2-SHA256' : (u.pin_hash ? '⚠️ Legacy SHA-256' : '●●●●')}
                             </span>
+                            <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 3px;">
+                              <div>
+                                ${lockInfo.locked ? `
+                                  <span class="badge badge-danger" style="font-size: 10.5px;">
+                                    🔒 ${isKhStaff ? `ជាប់សោរ (${lockInfo.remainingSeconds}s)` : `Locked (${lockInfo.remainingSeconds}s)`}
+                                  </span>
+                                ` : (lockInfo.failedCount > 0 ? `
+                                  <span class="badge badge-warning" style="font-size: 10.5px;">
+                                    ⚠️ ${isKhStaff ? `ខុស ${lockInfo.failedCount}/${lockInfo.maxAttempts}` : `${lockInfo.failedCount}/${lockInfo.maxAttempts} Failed`}
+                                  </span>
+                                ` : `
+                                  <span class="text-xs text-muted">✅ 0/${lockInfo.maxAttempts} ${isKhStaff ? 'ដងខុស' : 'wrong'}</span>
+                                `)}
+                              </div>
+                              <div class="text-xs" style="color: var(--text-muted);">
+                                ${isKhStaff ? `កំណត់: ${userPolicy.maxAttempts} ដង · ចាក់សោរ ${lockMinLabel}` : `Limit: ${userPolicy.maxAttempts} tries · Lock ${lockMinLabel}`}
+                              </div>
+                            </div>
                           </td>
                           <td>
                             <span class="badge ${u.active ? 'badge-success' : 'badge-neutral'}">
@@ -18552,23 +18998,36 @@
                             </span>
                           </td>
                           <td style="text-align: right;">
-                            ${isSuperAdmin ? `
-                              <div style="display: inline-flex; gap: 4px; align-items: center;">
-                                <button class="btn btn-sm btn-outline font-bold" data-role-uid="${u.id}" title="${i18n.t('edit_role_title')}">
-                                  🛡️ ${i18n.t('btn_edit_role')}
-                                </button>
-                                <button class="btn btn-sm btn-secondary" data-edit-uid="${u.id}" title="${i18n.t('edit_user')}">✏️</button>
-                                ${u.active ? `
-                                  <button class="btn btn-sm btn-ghost text-warning" data-deactivate-uid="${u.id}" title="Deactivate">⏸️</button>
-                                ` : `
-                                  <button class="btn btn-sm btn-ghost text-success" data-activate-uid="${u.id}" title="Activate">▶️</button>
-                                `}
-                                <button class="btn btn-sm btn-ghost text-danger" data-delete-uid="${u.id}" title="Permanently Delete">🗑️</button>
+                            ${(isSuperAdmin || canEditThisAttemptLimit) ? `
+                              <div style="display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end;">
+                                ${canEditThisAttemptLimit ? `
+                                  <button class="btn btn-sm btn-outline font-bold" data-attempt-limit-uid="${u.id}" title="${isKhStaff ? 'កែប្រែចំនួនដងព្យាយាមចូលខុសសម្រាប់អ្នកប្រើនេះ' : 'Edit Login Attempt Limit for this user'}">
+                                    ⚙️ ${isKhStaff ? `${userPolicy.maxAttempts} ដង` : `${userPolicy.maxAttempts} tries`}
+                                  </button>
+                                ` : ''}
+                                ${hasSecurityIssue && canEditThisAttemptLimit ? `
+                                  <button class="btn btn-sm btn-warning font-bold" data-unlock-username="${SecurityUtil.escapeHtml(u.username || u.id)}" title="${isKhStaff ? 'ដោះសោរ និងកំណត់ការព្យាយាមឡើងវិញ' : 'Unlock & Reset Login Attempts'}">
+                                    🔓 ${isKhStaff ? 'ដោះសោរ' : 'Unlock'}
+                                  </button>
+                                ` : ''}
+                                ${isSuperAdmin ? `
+                                  <button class="btn btn-sm btn-outline font-bold" data-role-uid="${u.id}" title="${i18n.t('edit_role_title')}">
+                                    🛡️ ${i18n.t('btn_edit_role')}
+                                  </button>
+                                  <button class="btn btn-sm btn-secondary" data-edit-uid="${u.id}" title="${i18n.t('edit_user')}">✏️</button>
+                                  ${u.active ? `
+                                    <button class="btn btn-sm btn-ghost text-warning" data-deactivate-uid="${u.id}" title="Deactivate">⏸️</button>
+                                  ` : `
+                                    <button class="btn btn-sm btn-ghost text-success" data-activate-uid="${u.id}" title="Activate">▶️</button>
+                                  `}
+                                  <button class="btn btn-sm btn-ghost text-danger" data-delete-uid="${u.id}" title="Permanently Delete">🗑️</button>
+                                ` : ''}
                               </div>
                             ` : '<span class="text-xs text-muted">View Only</span>'}
                           </td>
                         </tr>
-                      `).join('')}
+                      `;
+                      }).join('')}
                     </tbody>
                   </table>
                 </div>
@@ -19464,6 +19923,35 @@
         }
       }
 
+      if (this.activeTab === 'users' && (isSuperAdmin || AuthService.getRole() === 'ADMIN' || AuthService.hasPermission('MANAGE_USERS'))) {
+        this.container.querySelectorAll('[data-attempt-limit-uid]').forEach(btn => {
+          btn.onclick = () => {
+            const uid = btn.getAttribute('data-attempt-limit-uid');
+            const user = store.users.find(u => u.id === uid);
+            if (user) this.showUserAttemptLimitModal(user);
+          };
+        });
+
+        this.container.querySelectorAll('[data-unlock-username]').forEach(btn => {
+          btn.onclick = async () => {
+            const targetUsername = btn.getAttribute('data-unlock-username');
+            if (!targetUsername) return;
+            BruteForceDefender.unlockUser(targetUsername, store.currentUser);
+            if (_SEC && _SEC.ServerAuthClient && typeof _SEC.ServerAuthClient.unlockUser === 'function') {
+              await _SEC.ServerAuthClient.unlockUser(targetUsername);
+            }
+            const isKhUnlock = i18n.getLanguage() === 'kh';
+            UIModal.notify(
+              isKhUnlock
+                ? `🔓 បានដោះសោរ និងកំណត់ចំនួនព្យាយាមចូលឡើងវិញសម្រាប់ "${targetUsername}" រួចរាល់!`
+                : `🔓 Unlocked & reset failed login attempts for "${targetUsername}".`,
+              { type: 'success' }
+            );
+            this.render();
+          };
+        });
+      }
+
       if (this.activeTab === 'users' && isSuperAdmin) {
         const addBtn = this.container.querySelector('#btn-add-staff-account');
         if (addBtn) addBtn.onclick = () => this.showUserModal();
@@ -20057,7 +20545,37 @@
               <input type="password" maxlength="6" class="form-input font-bold text-lg" id="um-pin-confirm" placeholder="••••">
             </div>
 
-            <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px;">
+            <div style="margin-top: 14px; padding: 12px; border-radius: var(--radius-md); background: var(--bg-surface-alt); border: 1px solid var(--border-color);">
+              <div style="font-weight: 700; font-size: 12.5px; margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
+                <span>🔐</span>
+                <span>${i18n.getLanguage() === 'kh' ? 'កំណត់ការព្យាយាមវាយពាក្យសម្ងាត់ខុស (សម្រាប់អ្នកប្រើនេះ)' : 'Per-User Wrong Password Attempt Policy'}</span>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <div class="form-group" style="margin-bottom: 0;">
+                  <label class="form-label" for="um-max-attempts" style="font-size: 11.5px;">${i18n.getLanguage() === 'kh' ? 'ចំនួនដងខុសអតិបរមា (1–20)' : 'Max Wrong Attempts (1–20)'}</label>
+                  <input type="number" id="um-max-attempts" class="form-input font-bold" min="1" max="20" step="1" value="${existingUser ? store.getUserLoginPolicy(existingUser).maxAttempts : 5}">
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                  <label class="form-label" for="um-lockout-seconds" style="font-size: 11.5px;">${i18n.getLanguage() === 'kh' ? 'រយៈពេលចាក់សោរ' : 'Lockout Duration'}</label>
+                  <select id="um-lockout-seconds" class="form-select font-bold">
+                    ${[
+                      { sec: 30, en: '30 seconds', kh: '30 វិនាទី' },
+                      { sec: 60, en: '1 minute (60s)', kh: '1 នាទី (60s)' },
+                      { sec: 120, en: '2 minutes (120s)', kh: '2 នាទី (120s)' },
+                      { sec: 300, en: '5 minutes (300s)', kh: '5 នាទី (300s)' },
+                      { sec: 600, en: '10 minutes (600s)', kh: '10 នាទី (600s)' },
+                      { sec: 900, en: '15 minutes (900s)', kh: '15 នាទី (900s)' },
+                      { sec: 1800, en: '30 minutes (1800s)', kh: '30 នាទី (1800s)' }
+                    ].map(opt => {
+                      const curSec = existingUser ? store.getUserLoginPolicy(existingUser).lockoutSeconds : 120;
+                      return `<option value="${opt.sec}" ${curSec === opt.sec ? 'selected' : ''}>${i18n.getLanguage() === 'kh' ? opt.kh : opt.en}</option>`;
+                    }).join('')}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 8px; margin-top: 12px;">
               <input type="checkbox" id="um-active" ${existingUser ? (existingUser.active ? 'checked' : '') : 'checked'}>
               <label for="um-active" style="font-weight: 600; cursor: pointer;">Active Account</label>
             </div>
@@ -20082,10 +20600,17 @@
         const role = dialog.querySelector('#um-role').value;
         const pin = dialog.querySelector('#um-pin').value.trim();
         const pinConfirm = dialog.querySelector('#um-pin-confirm').value.trim();
+        const maxAttemptsRaw = parseInt(dialog.querySelector('#um-max-attempts').value, 10);
+        const lockoutSecRaw = parseInt(dialog.querySelector('#um-lockout-seconds').value, 10);
         const active = dialog.querySelector('#um-active').checked;
 
         if (!name || !username) {
           UIModal.notify('Please enter both name and username');
+          return;
+        }
+
+        if (!Number.isFinite(maxAttemptsRaw) || maxAttemptsRaw < 1 || maxAttemptsRaw > 20) {
+          UIModal.notify(i18n.getLanguage() === 'kh' ? 'ចំនួនដងព្យាយាមចូលខុសត្រូវតែនៅចន្លោះ 1 ដល់ 20!' : 'Max wrong attempts must be between 1 and 20.', { type: 'error' });
           return;
         }
 
@@ -20106,6 +20631,8 @@
           email,
           role,
           pin: pin || null,
+          max_login_attempts: maxAttemptsRaw,
+          lockout_seconds: lockoutSecRaw,
           active
         };
 
@@ -20114,11 +20641,112 @@
           if (res.reason === 'CANNOT_REMOVE_LAST_SUPER_ADMIN') {
             UIModal.notify(i18n.t('val_cannot_delete_last_super_admin'));
           } else {
-            UIModal.notify('Failed to save user: ' + res.reason);
+            UIModal.notify('Failed to save user: ' + (res.message || res.reason));
           }
           return;
         }
 
+        close();
+        this.render();
+      };
+    }
+
+    showUserAttemptLimitModal(user) {
+      if (!user) return;
+      const isKh = i18n.getLanguage() === 'kh';
+      const curPolicy = store.getUserLoginPolicy(user);
+      const userScope = BruteForceDefender.normalizeUserScope(user.username || user.id);
+      const lockInfo = BruteForceDefender.getSummary(userScope, curPolicy);
+
+      const dialog = document.createElement('div');
+      dialog.className = 'modal-overlay active';
+      dialog.innerHTML = `
+        <div class="modal-dialog sm">
+          <div class="modal-header">
+            <div class="modal-title">⚙️ ${isKh ? 'កែប្រែចំនួនដងព្យាយាមចូលខុស' : 'Edit Login Attempt Limit'}</div>
+            <button class="modal-close-btn" id="btn-close-alm">✕</button>
+          </div>
+          <div class="modal-body">
+            <div style="padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-surface-alt); border: 1px solid var(--border-color); margin-bottom: 14px;">
+              <div class="font-bold text-main">${SecurityUtil.escapeHtml(user.name)} <span style="font-family: monospace; color: var(--primary-600);">(@${SecurityUtil.escapeHtml(user.username)})</span></div>
+              <div class="text-xs text-muted" style="margin-top: 3px;">
+                ${isKh ? 'ស្ថានភាពបច្ចុប្បន្ន' : 'Current Status'}:
+                <strong>${lockInfo.locked ? (isKh ? `🔒 ជាប់សោរ (${lockInfo.remainingSeconds}s)` : `🔒 Locked (${lockInfo.remainingSeconds}s)`) : `${lockInfo.failedCount} / ${lockInfo.maxAttempts}`}</strong>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label font-bold" for="alm-max-attempts">${isKh ? 'ចំនួនដងវាយពាក្យសម្ងាត់ខុសអតិបរមា (1 – 20)' : 'Max Wrong Password Attempts (1 – 20)'}</label>
+              <input type="number" id="alm-max-attempts" class="form-input font-bold text-lg" min="1" max="20" step="1" value="${curPolicy.maxAttempts}">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+                ${[3, 5, 8, 10].map(n => `<button type="button" class="btn btn-sm btn-outline alm-preset-btn" data-preset-attempts="${n}">${n} ${isKh ? 'ដង' : 'tries'}</button>`).join('')}
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label font-bold" for="alm-lockout-seconds">${isKh ? 'រយៈពេលចាក់សោរពេលវាយខុសគ្រប់កំណត់' : 'Lockout Duration When Limit Reached'}</label>
+              <select id="alm-lockout-seconds" class="form-select font-bold">
+                ${[
+                  { sec: 30, en: '30 seconds', kh: '30 វិនាទី' },
+                  { sec: 60, en: '1 minute (60s)', kh: '1 នាទី (60s)' },
+                  { sec: 120, en: '2 minutes (120s)', kh: '2 នាទី (120s)' },
+                  { sec: 300, en: '5 minutes (300s)', kh: '5 នាទី (300s)' },
+                  { sec: 600, en: '10 minutes (600s)', kh: '10 នាទី (600s)' },
+                  { sec: 900, en: '15 minutes (900s)', kh: '15 នាទី (900s)' },
+                  { sec: 1800, en: '30 minutes (1800s)', kh: '30 នាទី (1800s)' }
+                ].map(opt => `<option value="${opt.sec}" ${curPolicy.lockoutSeconds === opt.sec ? 'selected' : ''}>${isKh ? opt.kh : opt.en}</option>`).join('')}
+              </select>
+            </div>
+
+            <label style="display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; font-size: 13px; font-weight: 600;">
+              <input type="checkbox" id="alm-reset-attempts" ${lockInfo.locked || lockInfo.failedCount > 0 ? 'checked' : ''}>
+              <span>${isKh ? 'ដោះសោរ និងកំណត់ចំនួនដងខុសបច្ចុប្បន្នទៅ 0 ឡើងវិញ' : 'Also unlock & reset current failed count to 0'}</span>
+            </label>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-secondary" id="btn-cancel-alm">${i18n.t('btn_cancel')}</button>
+            <button class="btn btn-primary font-bold" id="btn-save-alm">💾 ${i18n.t('btn_save')}</button>
+          </div>
+        </div>
+      `;
+
+      document.body.appendChild(dialog);
+      const close = () => dialog.remove();
+      dialog.querySelector('#btn-close-alm').onclick = close;
+      dialog.querySelector('#btn-cancel-alm').onclick = close;
+
+      dialog.querySelectorAll('.alm-preset-btn').forEach(pBtn => {
+        pBtn.onclick = () => {
+          const val = parseInt(pBtn.getAttribute('data-preset-attempts'), 10);
+          if (Number.isFinite(val)) dialog.querySelector('#alm-max-attempts').value = String(val);
+        };
+      });
+
+      dialog.querySelector('#btn-save-alm').onclick = async () => {
+        const maxAtt = parseInt(dialog.querySelector('#alm-max-attempts').value, 10);
+        const lockSec = parseInt(dialog.querySelector('#alm-lockout-seconds').value, 10);
+        const resetAttempts = Boolean(dialog.querySelector('#alm-reset-attempts').checked);
+
+        if (!Number.isFinite(maxAtt) || maxAtt < 1 || maxAtt > 20) {
+          UIModal.notify(isKh ? 'ចំនួនដងព្យាយាមចូលខុសត្រូវតែនៅចន្លោះ 1 ដល់ 20!' : 'Max wrong attempts must be between 1 and 20.', { type: 'error' });
+          return;
+        }
+
+        const res = await store.updateUserLoginPolicy(user.id, {
+          max_login_attempts: maxAtt,
+          lockout_seconds: lockSec,
+          resetAttempts
+        });
+        if (!res.success) {
+          UIModal.notify((isKh ? 'មិនអាចរក្សាទុកបានទេ: ' : 'Failed to update limit: ') + res.reason, { type: 'error' });
+          return;
+        }
+        UIModal.notify(
+          isKh
+            ? `✅ បានកំណត់ "${user.username}" ត្រឹម ${res.policy.maxAttempts} ដងខុស (ចាក់សោរ ${res.policy.lockoutSeconds}s)!`
+            : `✅ Updated "${user.username}" to ${res.policy.maxAttempts} max attempts (${res.policy.lockoutSeconds}s lockout).`,
+          { type: 'success' }
+        );
         close();
         this.render();
       };
@@ -21441,6 +22069,10 @@
     const lockoutAlert = document.getElementById('login-lockout-alert');
     const lockoutText = document.getElementById('login-lockout-text');
     const lockoutTimer = document.getElementById('login-lockout-timer');
+    const attemptMeter = document.getElementById('login-attempt-meter');
+    const attemptUserLabel = document.getElementById('login-attempt-user-label');
+    const attemptCountLabel = document.getElementById('login-attempt-count-label');
+    const attemptDotsContainer = document.getElementById('login-attempt-dots');
     const toggleDemoBtn = document.getElementById('btn-toggle-demo-chips');
     const demoChipsContainer = document.getElementById('login-demo-chips-container');
     const langBtn = document.getElementById('login-lang-btn');
@@ -21452,50 +22084,169 @@
     const staffCards = document.querySelectorAll('#login-staff-list .user-select-card');
 
     let lockoutInterval = null;
+    const serverLockouts = new Map(); // username (lowercase) -> { lockedUntilMs, maxAttempts }
 
-    // 1. Brute-Force Rate Limiter & Lockout Check
-    function checkAndApplyLockout() {
-      const remaining = BruteForceDefender.isLockedOut();
+    function formatLockTimer(sec) {
+      const s = Math.max(0, Math.ceil(Number(sec) || 0));
+      if (s >= 60) {
+        const m = Math.floor(s / 60);
+        const rem = s % 60;
+        return `${m}m ${String(rem).padStart(2, '0')}s`;
+      }
+      return `${s}s`;
+    }
+
+    function getTypedUsernameKey() {
+      return String(usernameInput ? usernameInput.value : '').trim().toLowerCase();
+    }
+
+    function getActiveLoginScope() {
+      const uname = getTypedUsernameKey();
+      return uname ? BruteForceDefender.normalizeUserScope(uname) : 'global';
+    }
+
+    function getRemainingSecondsForScope(scope) {
+      let rem = BruteForceDefender.isLockedOut(scope);
+      if (scope.startsWith('user:')) {
+        const uname = scope.slice(5);
+        const srv = serverLockouts.get(uname);
+        if (srv && srv.lockedUntilMs > Date.now()) {
+          rem = Math.max(rem, Math.ceil((srv.lockedUntilMs - Date.now()) / 1000));
+        } else if (srv) {
+          serverLockouts.delete(uname);
+        }
+      }
+      return rem;
+    }
+
+    function getActiveLoginPolicy(explicitUsername = null) {
+      const key = explicitUsername !== null ? String(explicitUsername || '').trim().toLowerCase() : getTypedUsernameKey();
+      return store && typeof store.getUserLoginPolicy === 'function'
+        ? store.getUserLoginPolicy(key)
+        : BruteForceDefender.sanitizePolicy({});
+    }
+
+    function renderAttemptMeter(attemptsUsed = 0, maxAttempts = BruteForceDefender.MAX_FAILED_ATTEMPTS, displayUser = '', isLocked = false) {
+      if (!attemptMeter) return;
+      const safeMax = Math.max(1, Math.min(20, Number(maxAttempts) || BruteForceDefender.MAX_FAILED_ATTEMPTS));
+      const used = Math.max(0, Math.min(safeMax, Number(attemptsUsed) || 0));
+      if (used <= 0 && !isLocked) {
+        attemptMeter.style.display = 'none';
+        attemptMeter.classList.remove('is-danger');
+        return;
+      }
+      const isKh = i18n.getLanguage() === 'kh';
+      const remaining = Math.max(0, safeMax - used);
+      attemptMeter.style.display = 'block';
+      attemptMeter.classList.toggle('is-danger', isLocked || remaining <= 1);
+      if (attemptUserLabel) {
+        const who = displayUser ? `"${displayUser}"` : (isKh ? 'គណនីនេះ' : 'This account');
+        attemptUserLabel.textContent = isLocked
+          ? (isKh ? `🔒 ${who} ជាប់សោរ` : `🔒 ${who} locked`)
+          : (isKh ? `⚠️ ${who} — នៅសល់ ${remaining} ដង` : `⚠️ ${who} — ${remaining} left`);
+      }
+      if (attemptCountLabel) {
+        attemptCountLabel.textContent = `${used} / ${safeMax}`;
+      }
+      if (attemptDotsContainer) {
+        let html = '';
+        for (let idx = 0; idx < safeMax; idx++) {
+          let cls = 'tdk-attempt-dot';
+          if (idx < used) {
+            if (isLocked || remaining <= 1) cls += ' filled-danger';
+            else if (used / safeMax >= 0.5) cls += ' filled-high';
+            else cls += ' filled-warn';
+          }
+          html += `<span class="${cls}"></span>`;
+        }
+        attemptDotsContainer.innerHTML = html;
+      }
+    }
+
+    function syncUserAttemptUI() {
+      const uname = getTypedUsernameKey();
+      const scope = getActiveLoginScope();
+      const policy = getActiveLoginPolicy(uname);
+      const summary = BruteForceDefender.getSummary(scope, policy);
+      const srv = uname ? serverLockouts.get(uname) : null;
+      const srvLocked = Boolean(srv && srv.lockedUntilMs > Date.now());
+      const maxAtt = (srv && srv.maxAttempts) || summary.maxAttempts;
+      if (srvLocked || summary.locked) {
+        renderAttemptMeter(maxAtt, maxAtt, uname, true);
+      } else if (summary.failedCount > 0) {
+        renderAttemptMeter(summary.failedCount, summary.maxAttempts, uname, false);
+      } else {
+        renderAttemptMeter(0, summary.maxAttempts, uname, false);
+      }
+    }
+
+    function clearLockoutTimer() {
+      if (lockoutInterval) {
+        clearInterval(lockoutInterval);
+        lockoutInterval = null;
+      }
+    }
+
+    // 1. Per-User Brute-Force Rate Limiter & Lockout Check
+    function checkAndApplyLockout(explicitScope = null) {
+      const scope = explicitScope || getActiveLoginScope();
+      const uname = scope.startsWith('user:') ? scope.slice(5) : getTypedUsernameKey();
+      const policy = getActiveLoginPolicy(uname);
+      const remaining = getRemainingSecondsForScope(scope);
+      const summary = BruteForceDefender.getSummary(scope, policy);
+      const isHardLock = summary.locked || Boolean(uname && serverLockouts.has(uname));
+
       if (remaining > 0) {
-        if (usernameInput) usernameInput.disabled = true;
+        // Keep username field ENABLED on per-user lockout so another staff member can sign in on a shared terminal
+        if (usernameInput) usernameInput.disabled = (scope === 'global');
         if (passwordInput) passwordInput.disabled = true;
         document.querySelectorAll('.login-unlock-btn').forEach(b => b.disabled = true);
         if (lockoutAlert) {
           lockoutAlert.style.display = 'block';
-          if (lockoutTimer) lockoutTimer.textContent = `${remaining}s`;
+          if (lockoutTimer) lockoutTimer.textContent = formatLockTimer(remaining);
           if (lockoutText) {
-            lockoutText.textContent = i18n.getLanguage() === 'kh' 
-              ? 'ប្រព័ន្ធត្រូវបានចាក់សោរបណ្តោះអាសន្នដោយសារការវាយពាក្យសម្ងាត់ខុសច្រើនដង។ សូមរង់ចាំ។' 
-              : 'Terminal temporarily locked due to repeated invalid login attempts. Please wait.';
+            const who = uname ? `"${uname}"` : '';
+            if (isHardLock) {
+              lockoutText.textContent = i18n.getLanguage() === 'kh'
+                ? `គណនី ${who} ត្រូវបានចាក់សោរបណ្ដោះអាសន្នដោយសារវាយពាក្យសម្ងាត់ខុសច្រើនដង។ សូមរង់ចាំ ឬប្តូរគណនីផ្សេង។`
+                : `Account ${who} is temporarily locked due to repeated wrong password attempts. Wait or sign in with another account.`;
+            } else {
+              lockoutText.textContent = i18n.getLanguage() === 'kh'
+                ? `សូមរង់ចាំបន្តិចមុនពេលព្យាយាមម្តងទៀតសម្រាប់គណនី ${who}។`
+                : `Too many quick wrong attempts for ${who}. Please wait before retrying.`;
+            }
           }
         }
-        if (errorAlert) errorAlert.style.display = 'none';
+        if (errorAlert && isHardLock) errorAlert.style.display = 'none';
+        renderAttemptMeter(isHardLock ? summary.maxAttempts : summary.failedCount, summary.maxAttempts, uname, isHardLock);
 
-        if (!lockoutInterval) {
-          lockoutInterval = setInterval(() => {
-            const rem = BruteForceDefender.isLockedOut();
-            if (rem <= 0) {
-              clearInterval(lockoutInterval);
-              lockoutInterval = null;
-              if (usernameInput) usernameInput.disabled = false;
-              if (passwordInput) passwordInput.disabled = false;
-              document.querySelectorAll('.login-unlock-btn').forEach(b => b.disabled = false);
-              if (lockoutAlert) lockoutAlert.style.display = 'none';
-              if (passwordInput) {
-                passwordInput.value = '';
-                passwordInput.focus();
-              }
-            } else {
-              if (lockoutTimer) lockoutTimer.textContent = `${rem}s`;
+        clearLockoutTimer();
+        lockoutInterval = setInterval(() => {
+          const activeScope = getActiveLoginScope();
+          const rem = getRemainingSecondsForScope(activeScope);
+          if (rem <= 0) {
+            clearLockoutTimer();
+            if (usernameInput) usernameInput.disabled = false;
+            if (passwordInput) passwordInput.disabled = false;
+            document.querySelectorAll('.login-unlock-btn').forEach(b => b.disabled = false);
+            if (lockoutAlert) lockoutAlert.style.display = 'none';
+            syncUserAttemptUI();
+            if (passwordInput) {
+              passwordInput.value = '';
+              passwordInput.focus();
             }
-          }, 1000);
-        }
+          } else {
+            if (lockoutTimer) lockoutTimer.textContent = formatLockTimer(rem);
+          }
+        }, 1000);
         return true;
       } else {
+        clearLockoutTimer();
         if (usernameInput) usernameInput.disabled = false;
         if (passwordInput) passwordInput.disabled = false;
         document.querySelectorAll('.login-unlock-btn').forEach(b => b.disabled = false);
         if (lockoutAlert) lockoutAlert.style.display = 'none';
+        syncUserAttemptUI();
         return false;
       }
     }
@@ -21504,6 +22255,7 @@
       usernameInput.addEventListener('input', () => {
         if (errorAlert) errorAlert.style.display = 'none';
         if (lockCard) lockCard.classList.remove('error-shake');
+        checkAndApplyLockout();
       });
       usernameInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -21539,6 +22291,85 @@
     updateClock();
     setInterval(updateClock, 1000);
 
+    // 2b. Complete Khmer / English Translator for Sign-In, Hero Showcase, PIN & Recovery Wizard
+    function applyLoginAndRecoveryTranslations() {
+      const isKh = i18n.getLanguage() === 'kh';
+      const setTxt = (id, kh, en) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = isKh ? kh : en;
+      };
+      const setPh = (id, kh, en) => {
+        const el = document.getElementById(id);
+        if (el) el.placeholder = isKh ? kh : en;
+      };
+      setTxt('login-lang-label', 'EN / ខ្មែរ', 'ខ្មែរ / EN');
+      setTxt('login-hero-sub', 'ប្រព័ន្ធគ្រប់គ្រងការលក់ POS & រោងពុម្ពស៊ុមរូប', 'ENTERPRISE POS & WORKSHOP ERP');
+      setTxt('login-hero-headline', 'គ្រប់គ្រងហាងបោះពុម្ព និងស៊ុមរូបឱ្យកាន់តែឆ្លាតវៃ', 'Manage Your Print & Frame Shop Smarter');
+      setTxt('login-hero-desc', 'គណនាថ្លៃព្រីនតាម m² រហ័ស ធ្វើស៊ុមរូប ទូទាត់ USD/KHR ជាមួយ Bakong KHQR និងគ្រប់គ្រងស្តុកភ្លាមៗ។', 'Fast m² print estimation, custom picture framing, dual USD/KHR Bakong KHQR checkout, and real-time inventory control.');
+      setTxt('login-hero-chip-1', 'គណនាថ្លៃបោះពុម្ព m² និងស៊ុមរូប', 'm² Print & Frame Cost Calculator');
+      setTxt('login-hero-chip-2', 'ទូទាត់ពីររូបិយប័ណ្ណ USD / KHR (100៛) & Bakong KHQR', 'Dual USD / KHR (100៛) & Bakong KHQR');
+      setTxt('login-hero-chip-3', 'ដំណើរការក្រៅបណ្ដាញ + ការជូនដំណឹងរហ័ស', 'Offline-First + Executive Alerts');
+      setTxt('login-hero-sec', '🔒 ផ្ទៀងផ្ទាត់សុវត្ថិភាពដោយម៉ាស៊ីនមេ', '🔒 Server-Verified Auth');
+      setTxt('login-hero-loc', 'ភ្នំពេញ, កម្ពុជា', 'Phnom Penh, Cambodia');
+
+      setTxt('login-form-title', 'សូមស្វាគមន៍មកវិញ', 'Welcome back');
+      setTxt('login-form-subtitle', 'សូមចូលគណនីដើម្បីបន្ត', 'Sign in to continue');
+      setTxt('login-lockout-title', '🚨 ចាក់សោរសុវត្ថិភាព', '🚨 SECURITY LOCKOUT');
+      setTxt('login-username-label', 'អ៊ីមែល ឬ ឈ្មោះគណនី', 'Email or Username');
+      setPh('login-username-input', 'បញ្ចូលអ៊ីមែល ឬ ឈ្មោះគណនី', 'Email or Username');
+      setTxt('login-password-label', 'ពាក្យសម្ងាត់', 'Password');
+      setPh('login-password-input', 'បញ្ចូលពាក្យសម្ងាត់', 'Password');
+      setTxt('login-remember-label', 'ចងចាំខ្ញុំ', 'Remember me');
+      setTxt('btn-forgot-pin', 'ភ្លេចពាក្យសម្ងាត់?', 'Forgot Password?');
+      setTxt('login-submit-label', 'ចូលប្រព័ន្ធ', 'Sign In');
+      setTxt('login-divider-or', 'ឬ', 'or');
+      setTxt('login-pin-btn-label', 'ចូលដោយប្រើកូដ PIN', 'Sign in with PIN');
+      setTxt('login-demo-btn-label', 'បើកមុខងារសាកល្បង (ទិន្នន័យក្លែងក្លាយប៉ុណ្ណោះ)', 'Open Demo Mode (Fake Data Only)');
+      setTxt('login-copyright-text', '© 2026 Cambodia Print & Frame Pro. រក្សាសិទ្ធិគ្រប់យ៉ាង។', '© 2026 Cambodia Print & Frame Pro. All rights reserved.');
+
+      // 5-Step Recovery Wizard translations
+      const s1 = document.querySelector('#wizard-step-1');
+      if (s1) {
+        const h = s1.querySelector('.figma-title'); if (h) h.textContent = isKh ? 'ភ្លេចពាក្យសម្ងាត់?' : 'Forgot Password?';
+        const sub = s1.querySelector('.figma-subtitle'); if (sub) sub.textContent = isKh ? 'បញ្ចូលអ៊ីមែល ឬ ឈ្មោះគណនី ដើម្បីទទួលលេខកូដផ្ទៀងផ្ទាត់។' : "Enter your email or username and we'll send you a verification code.";
+        const lbl = s1.querySelector('.figma-label'); if (lbl) lbl.textContent = isKh ? 'អ៊ីមែល ឬ ឈ្មោះគណនី' : 'Email or Username';
+        setPh('wizard-email-input', 'បញ្ចូលអ៊ីមែល ឬ ឈ្មោះគណនី', 'Enter your email or username');
+        const btn = s1.querySelector('#btn-wizard-send-code span'); if (btn) btn.textContent = isKh ? 'ផ្ញើលេខកូដកំណត់ឡើងវិញ' : 'Send Reset Code';
+        setTxt('btn-wizard-back-login-1', '← ត្រឡប់ទៅការចូលគណនី', '← Back to Login');
+      }
+      const s2 = document.querySelector('#wizard-step-2');
+      if (s2) {
+        const h = s2.querySelector('.figma-title'); if (h) h.textContent = isKh ? 'ពិនិត្យគណនី' : 'Check Account';
+        const sub = s2.querySelector('.figma-subtitle'); if (sub) sub.textContent = isKh ? 'កំពុងផ្ទៀងផ្ទាត់ព័ត៌មានគណនី' : 'Verifying account credentials';
+        const btn = s2.querySelector('#btn-wizard-continue-verify span'); if (btn) btn.textContent = isKh ? 'បន្តទៅការផ្ទៀងផ្ទាត់' : 'Continue to Verify';
+        setTxt('btn-wizard-back-login-2', '← ត្រឡប់ទៅការចូលគណនី', '← Back to Login');
+      }
+      const s3 = document.querySelector('#wizard-step-3');
+      if (s3) {
+        const h = s3.querySelector('.figma-title'); if (h) h.textContent = isKh ? 'បញ្ចូលលេខកូដផ្ទៀងផ្ទាត់' : 'Enter Verification Code';
+        const sub = s3.querySelector('.figma-subtitle'); if (sub) sub.textContent = isKh ? 'សូមបញ្ចូលលេខកូដ ៦ ខ្ទង់ដែលបានផ្ញើទៅអ៊ីមែលរបស់អ្នក។' : "We've sent a 6-digit code to your email address.";
+        const btn = s3.querySelector('#btn-wizard-verify-code span'); if (btn) btn.textContent = isKh ? 'ផ្ទៀងផ្ទាត់កូដ' : 'Verify Code';
+        setTxt('btn-wizard-resend', 'ផ្ញើកូដម្តងទៀត', 'Resend Code');
+        setTxt('btn-wizard-back-step2', '← ត្រឡប់ក្រោយ', '← Back');
+      }
+      const s4 = document.querySelector('#wizard-step-4');
+      if (s4) {
+        const h = s4.querySelector('.figma-title'); if (h) h.textContent = isKh ? 'បង្កើតពាក្យសម្ងាត់ថ្មី' : 'Create New Password';
+        const sub = s4.querySelector('.figma-subtitle'); if (sub) sub.textContent = isKh ? 'ពាក្យសម្ងាត់ថ្មីត្រូវខុសពីពាក្យសម្ងាត់ចាស់។' : 'Your new password must be different from the old password.';
+        setPh('wizard-new-pass', 'បញ្ចូលពាក្យសម្ងាត់ថ្មី', 'Enter new password');
+        setPh('wizard-confirm-pass', 'បញ្ជាក់ពាក្យសម្ងាត់ថ្មី', 'Confirm new password');
+        const btn = s4.querySelector('#btn-wizard-reset-pass span'); if (btn) btn.textContent = isKh ? 'កំណត់ពាក្យសម្ងាត់ឡើងវិញ' : 'Reset Password';
+        setTxt('btn-wizard-back-step3', '← ត្រឡប់ក្រោយ', '← Back');
+      }
+      const s5 = document.querySelector('#wizard-step-5');
+      if (s5) {
+        const h = s5.querySelector('.figma-title'); if (h) h.textContent = isKh ? 'ប្តូរពាក្យសម្ងាត់បានជោគជ័យ!' : 'Password Reset Successful!';
+        const sub = s5.querySelector('.figma-subtitle'); if (sub) sub.textContent = isKh ? 'ពាក្យសម្ងាត់របស់អ្នកត្រូវបានប្តូរ។ អ្នកអាចចូលប្រព័ន្ធដោយប្រើពាក្យសម្ងាត់ថ្មីបានហើយ។' : 'Your password has been reset. You can now sign in with your new password.';
+      }
+    }
+    applyLoginAndRecoveryTranslations();
+    window.addEventListener('printpro:language-changed', applyLoginAndRecoveryTranslations);
+
     // 3. Language Toggle
     if (langBtn) {
       langBtn.onclick = () => {
@@ -21553,10 +22384,22 @@
       const title = document.getElementById('login-form-title');
       const sub = document.getElementById('login-form-subtitle');
       const submitLabel = document.getElementById('login-submit-label');
-      if (title) title.textContent = isKh ? 'សូមស្វាគមន៍ / Welcome Back' : 'Welcome Back';
-      if (sub) sub.textContent = isKh ? 'ចូលប្រព័ន្ធដើម្បីបន្តទៅកាន់ TDK POS' : 'Sign in to continue to TDK POS';
-      if (submitLabel) submitLabel.textContent = isKh ? 'ចូលប្រព័ន្ធ' : 'Login';
+      applyLoginAndRecoveryTranslations();
+      if (title) title.textContent = isKh ? 'សូមស្វាគមន៍មកវិញ' : 'Welcome back';
+      if (sub) sub.textContent = isKh ? 'ចូលប្រព័ន្ធដើម្បីបន្តទៅកាន់ Cambodia Print & Frame Pro' : 'Sign in to continue to Cambodia Print & Frame Pro';
+      if (submitLabel) submitLabel.textContent = isKh ? 'ចូលប្រព័ន្ធ' : 'Sign In';
       if (langBtn) langBtn.textContent = isKh ? '🌐 ភាសាខ្មែរ (KH)' : '🌐 English (EN)';
+      const demoBan = document.getElementById('login-demo-banner');
+      if (demoBan && demoBan.style.display !== 'none') {
+        const isProd = Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isProductionHost());
+        demoBan.textContent = isKh
+          ? (isProd
+            ? '🧪 កំណែសាកល្បងសាធារណៈ (Demo Mode) — គ្មានគណនី Admin ភ្ជាប់មកស្រាប់ និងបិទការភ្ជាប់ Google Sheets/Telegram ផ្ទាល់។'
+            : '🧪 កំណែសាកល្បងក្នុងម៉ាស៊ីន (Local Staging) — គ្មានគណនីភ្ជាប់មកស្រាប់។ ប្រើ Demo Mode ដើម្បីសាកល្បងទិន្នន័យក្លែងក្លាយ។')
+          : (isProd
+            ? '🧪 Public Demo Build — Built-in admin accounts removed and live integrations disabled until server auth is configured.'
+            : '🧪 Local Staging Mode — No built-in default accounts. Use Demo Mode for fake-data testing.');
+      }
       
       const activeCard = document.querySelector('#login-staff-list .user-select-card.active');
       if (activeCard && staffIndicator) {
@@ -21719,22 +22562,55 @@
       const users = store.users;
       let authenticatedUser = null;
 
+      const loginUserKey = enteredUsername.toLowerCase();
+      const loginUserScope = BruteForceDefender.normalizeUserScope(loginUserKey);
+
       // 0. Server-Side Authentication (Netlify Functions HttpOnly Signed Cookie)
       if (_SEC && _SEC.ServerAuthClient) {
         const srvRes = await _SEC.ServerAuthClient.login(enteredUsername, enteredPassword);
+        if (srvRes && srvRes.serverUnavailable && _SEC.ServerAuthClient.isProductionHost()) {
+          if (errorAlert) {
+            errorAlert.textContent = isKh
+              ? '🔒 ម៉ាស៊ីនមេផ្ទៀងផ្ទាត់មិនទាន់បានកំណត់ទេ។ ការចូល Admin ក្នុងកម្មវិធីរុករកត្រូវបានបិទ — សូមប្រើមុខងារសាកល្បង (Demo Mode)។'
+              : '🔒 Server authentication is not configured. Browser-only admin sign-in is disabled on public builds — use Demo Mode instead.';
+            errorAlert.style.display = 'block';
+          }
+          const demoBtn = document.getElementById('btn-enter-demo-sandbox');
+          if (demoBtn) demoBtn.style.display = 'inline-flex';
+          triggerErrorShake();
+          return;
+        }
         if (srvRes && !srvRes.serverUnavailable) {
           if (srvRes.ok && srvRes.user) {
             authenticatedUser = srvRes.user;
+            serverLockouts.delete(loginUserKey);
             // Sync public user profile metadata locally (never stores password hashes)
             const idx = store.users.findIndex(u => u.id === srvRes.user.id || (u.username && u.username.toLowerCase() === srvRes.user.username.toLowerCase()));
             if (idx === -1) store.users.push({ ...srvRes.user });
             else store.users[idx] = { ...store.users[idx], ...srvRes.user };
           } else {
-            if (errorAlert) {
-              errorAlert.textContent = '⚠️ ' + (srvRes.error || (isKh ? 'ឈ្មោះគណនី ឬ ពាក្យសម្ងាត់មិនត្រឹមត្រូវ!' : 'Invalid username or password!'));
-              errorAlert.style.display = 'block';
+            const maxAtt = srvRes.maxAttempts || BruteForceDefender.MAX_FAILED_ATTEMPTS;
+            const usedAtt = Number.isFinite(srvRes.attemptsUsed) ? srvRes.attemptsUsed : 1;
+            const remAtt = Number.isFinite(srvRes.remainingAttempts) ? srvRes.remainingAttempts : Math.max(0, maxAtt - usedAtt);
+
+            if (srvRes.code === 'LOCKED_OUT' || srvRes.status === 429) {
+              const lockSec = Math.max(1, Number(srvRes.remainingSeconds) || 60);
+              serverLockouts.set(loginUserKey, { lockedUntilMs: Date.now() + lockSec * 1000, maxAttempts: maxAtt });
+              checkAndApplyLockout(loginUserScope);
+            } else {
+              renderAttemptMeter(usedAtt, maxAtt, enteredUsername, false);
+              if (errorAlert) {
+                errorAlert.textContent = isKh
+                  ? `⚠️ ពាក្យសម្ងាត់មិនត្រឹមត្រូវសម្រាប់ "${enteredUsername}"! (ខុស ${usedAtt}/${maxAtt} ដង — នៅសល់ ${remAtt} ដងទៀតមុនពេលចាក់សោរ)`
+                  : `⚠️ Invalid password for "${enteredUsername}"! (Attempt ${usedAtt}/${maxAtt} — ${remAtt} attempts remaining before lockout)`;
+                errorAlert.style.display = 'block';
+              }
             }
             triggerErrorShake();
+            if (passwordInput) {
+              passwordInput.value = '';
+              if (!passwordInput.disabled) passwordInput.focus();
+            }
             return;
           }
         }
@@ -21793,7 +22669,14 @@
       }
 
       if (authenticatedUser) {
-        BruteForceDefender.recordSuccess(authenticatedUser.id, authenticatedUser.name, authenticatedUser.role);
+        const resolvedScope = BruteForceDefender.normalizeUserScope(authenticatedUser.username || loginUserKey);
+        BruteForceDefender.recordSuccess(authenticatedUser.id, authenticatedUser.name, authenticatedUser.role, resolvedScope);
+        if (resolvedScope !== loginUserScope) {
+          BruteForceDefender.reset(loginUserScope);
+        }
+        BruteForceDefender.reset('global');
+        serverLockouts.delete(loginUserKey);
+        clearLockoutTimer();
 
         await SessionSecurity.createSession(authenticatedUser);
         await store.setCurrentUser(authenticatedUser);
@@ -21805,28 +22688,46 @@
         }
         if (errorAlert) errorAlert.style.display = 'none';
         if (lockoutAlert) lockoutAlert.style.display = 'none';
+        if (attemptMeter) attemptMeter.style.display = 'none';
 
         app.startSession(authenticatedUser);
       } else {
-        const failResult = BruteForceDefender.recordFailure();
+        const canonicalScope = targetUser
+          ? BruteForceDefender.normalizeUserScope(targetUser.username || targetUser.id)
+          : loginUserScope;
+        const userPolicy = store.getUserLoginPolicy(targetUser || enteredUsername);
+        const failResult = BruteForceDefender.recordFailure(canonicalScope, userPolicy);
+        if (canonicalScope !== loginUserScope) {
+          BruteForceDefender.setState(BruteForceDefender.getState(canonicalScope), loginUserScope);
+        }
+        const maxAtt = failResult.maxAttempts || BruteForceDefender.MAX_FAILED_ATTEMPTS;
+        const remainingAttempts = failResult.remainingAttempts !== undefined
+          ? failResult.remainingAttempts
+          : Math.max(0, maxAtt - failResult.count);
 
         if (failResult.locked) {
-          checkAndApplyLockout();
+          renderAttemptMeter(maxAtt, maxAtt, enteredUsername, true);
+          checkAndApplyLockout(loginUserScope);
           triggerErrorShake();
         } else {
-          const remainingAttempts = Math.max(0, 5 - failResult.count);
+          renderAttemptMeter(failResult.count, maxAtt, enteredUsername, false);
           if (errorAlert) {
-            errorAlert.textContent = isKh 
-              ? `⚠️ ឈ្មោះអ្នកប្រើ ឬ ពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ! (នៅសល់ ${remainingAttempts} ដងទៀតមុនពេលចាក់សោរ)`
-              : `⚠️ Invalid username or password! (${remainingAttempts} attempts remaining before lockout)`;
+            const delayHintKh = failResult.remainingSeconds > 0 ? ` · រង់ចាំ ${failResult.remainingSeconds}s` : '';
+            const delayHintEn = failResult.remainingSeconds > 0 ? ` · Wait ${failResult.remainingSeconds}s` : '';
+            errorAlert.textContent = isKh
+              ? `⚠️ ពាក្យសម្ងាត់មិនត្រឹមត្រូវសម្រាប់ "${enteredUsername}"! (ខុស ${failResult.count}/${maxAtt} ដង — នៅសល់ ${remainingAttempts} ដងទៀត${delayHintKh})`
+              : `⚠️ Invalid password for "${enteredUsername}"! (Attempt ${failResult.count}/${maxAtt} — ${remainingAttempts} attempts remaining${delayHintEn})`;
             errorAlert.style.display = 'block';
+          }
+          if (failResult.remainingSeconds > 0) {
+            checkAndApplyLockout(loginUserScope);
           }
           triggerErrorShake();
         }
 
         if (passwordInput) {
           passwordInput.value = '';
-          passwordInput.focus();
+          if (!passwordInput.disabled) passwordInput.focus();
         }
       }
     }
@@ -22203,17 +23104,63 @@
       };
     }
 
-    // Secondary Login with PIN button
+    // Demo-Only Sandbox Entry (Static build without configured backend: fake data, Cashier role, no live integrations)
+    const demoSandboxBtn = document.getElementById('btn-enter-demo-sandbox');
+    const demoBanner = document.getElementById('login-demo-banner');
+    if (_SEC && _SEC.ServerAuthClient) {
+      _SEC.ServerAuthClient.getStatus().then((st) => {
+        if (!st || !st.serverAuth || !st.configured) {
+          const isProd = _SEC.ServerAuthClient.isProductionHost();
+          if (demoBanner) {
+            demoBanner.textContent = i18n.getLanguage() === 'kh'
+              ? (isProd
+                ? '🧪 កំណែសាកល្បងសាធារណៈ (Demo Mode) — គ្មានគណនី Admin ភ្ជាប់មកស្រាប់ និងបិទការភ្ជាប់ Google Sheets/Telegram ផ្ទាល់។'
+                : '🧪 កំណែសាកល្បងក្នុងម៉ាស៊ីន (Local Staging) — គ្មានគណនីភ្ជាប់មកស្រាប់។ ប្រើ Demo Mode ដើម្បីសាកល្បងទិន្នន័យក្លែងក្លាយ។')
+              : (isProd
+                ? '🧪 Public Demo Build — Built-in admin accounts removed and live integrations disabled until server auth is configured.'
+                : '🧪 Local Staging Mode — No built-in default accounts. Use Demo Mode for fake-data testing.');
+            demoBanner.style.display = 'block';
+          }
+          if (demoSandboxBtn) demoSandboxBtn.style.display = 'inline-flex';
+        }
+      }).catch(() => {});
+    }
+    if (demoSandboxBtn) {
+      demoSandboxBtn.onclick = async () => {
+        const demoUser = {
+          id: 'usr_demo_cashier',
+          username: 'demo_cashier',
+          name: i18n.getLanguage() === 'kh' ? 'អ្នកសាកល្បង (Demo)' : 'Demo Cashier',
+          role: 'CASHIER',
+          active: true,
+          isDemo: true
+        };
+        await SessionSecurity.createSession(demoUser);
+        await store.setCurrentUser(demoUser);
+        AuthService.isLocked = false;
+        if (loginOverlay) {
+          loginOverlay.classList.remove('active');
+          loginOverlay.style.display = 'none';
+        }
+        app.startSession(demoUser);
+      };
+    }
+
+    // Secondary Login with PIN button (bilingual, zero weak PIN hints)
     const btnLoginWithPin = document.getElementById('btn-login-with-pin');
     if (btnLoginWithPin) {
       btnLoginWithPin.onclick = () => {
+        const isKhPin = i18n.getLanguage() === 'kh';
         const passInput = document.getElementById('login-password-input');
         if (passInput) {
           passInput.focus();
-          passInput.placeholder = 'Enter 4-digit PIN (e.g. 1234)';
+          passInput.placeholder = isKhPin ? 'បញ្ចូលកូដ PIN បុគ្គលិក' : 'Enter your staff PIN';
         }
         if (typeof app !== 'undefined' && app.showToast) {
-          app.showToast('Enter your 4-digit Staff/Admin PIN to unlock terminal.', 'info');
+          app.showToast(
+            isKhPin ? 'សូមបញ្ចូលឈ្មោះគណនី និងកូដ PIN របស់អ្នកដើម្បីចូលប្រព័ន្ធ។' : 'Enter your username and staff PIN to sign in.',
+            'info'
+          );
         }
       };
     }

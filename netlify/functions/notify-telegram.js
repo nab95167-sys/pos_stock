@@ -15,7 +15,7 @@ exports.handler = async function handler(event) {
     return core.jsonResponse(403, { ok: false, error: 'Cross-origin request rejected' });
   }
 
-  const session = core.verifySession(event);
+  const session = await core.verifySessionAsync(event);
   if (!session) {
     return core.jsonResponse(401, { ok: false, error: 'Authentication required to dispatch Telegram alerts.' });
   }

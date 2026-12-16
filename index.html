@@ -30,10 +30,7 @@
   <div class="mobile-overlay"></div>
 
   <!-- ======================================================================== -->
-  <!-- DEDICATED POS TERMINAL LOGIN FORM & SECURITY SHIELD (Initially Active)  -->
-  <!-- ======================================================================== -->
-  <!-- ======================================================================== -->
-  <!-- DEDICATED TDK POS TERMINAL LOGIN FORM & SECURITY SHIELD (Initially Active) -->
+  <!-- DEDICATED POS TERMINAL LOGIN FORM & SECURITY SHIELD (Initially Active)   -->
   <!-- ======================================================================== -->
   <div id="login-modal-overlay" class="terminal-lock-overlay tdk-login-overlay active">
 
@@ -50,31 +47,31 @@
           <div class="cp-hero-logo-mark">PF</div>
           <div class="cp-hero-brand-stack">
             <div class="cp-hero-brand-title">Cambodia Print &amp; Frame Pro</div>
-            <div class="cp-hero-brand-sub">ENTERPRISE POS &amp; WORKSHOP ERP</div>
+            <div class="cp-hero-brand-sub" id="login-hero-sub">ENTERPRISE POS &amp; WORKSHOP ERP</div>
           </div>
         </div>
         <div class="cp-hero-center">
-          <h2 class="cp-hero-headline">Manage Your Print &amp; Frame Shop Smarter</h2>
-          <p class="cp-hero-desc">Fast m² print estimation, custom picture framing, dual USD/KHR Bakong KHQR checkout, and real-time inventory control.</p>
+          <h2 class="cp-hero-headline" id="login-hero-headline">Manage Your Print &amp; Frame Shop Smarter</h2>
+          <p class="cp-hero-desc" id="login-hero-desc">Fast m² print estimation, custom picture framing, dual USD/KHR Bakong KHQR checkout, and real-time inventory control.</p>
           <div class="cp-hero-features">
             <div class="cp-hero-chip">
               <span class="cp-hero-chip-dot"></span>
-              <span>m² Print &amp; Frame Cost Calculator</span>
+              <span id="login-hero-chip-1">m² Print &amp; Frame Cost Calculator</span>
             </div>
             <div class="cp-hero-chip">
               <span class="cp-hero-chip-dot"></span>
-              <span>Dual USD / KHR (100៛) &amp; Bakong KHQR</span>
+              <span id="login-hero-chip-2">Dual USD / KHR (100៛) &amp; Bakong KHQR</span>
             </div>
             <div class="cp-hero-chip">
               <span class="cp-hero-chip-dot"></span>
-              <span>Offline-First + Telegram Executive Alerts</span>
+              <span id="login-hero-chip-3">Offline-First + Executive Alerts</span>
             </div>
           </div>
         </div>
         <div class="cp-hero-footer">
-          <span>🔒 PBKDF2 Encrypted Auth</span>
+          <span id="login-hero-sec">🔒 Server-Verified Auth</span>
           <span>•</span>
-          <span>Phnom Penh, Cambodia</span>
+          <span id="login-hero-loc">Phnom Penh, Cambodia</span>
         </div>
       </div>
 
@@ -96,14 +93,32 @@
 
         <!-- Lockout Alert Banner -->
         <div id="login-lockout-alert" class="tdk-lockout-alert" style="display: none;">
-          <div class="tdk-lockout-title">🚨 SECURITY LOCKOUT</div>
+          <div class="tdk-lockout-title" id="login-lockout-title">🚨 SECURITY LOCKOUT</div>
           <div id="login-lockout-text">Terminal locked due to repeated invalid attempts.</div>
           <div id="login-lockout-timer" class="tdk-lockout-timer">60s</div>
         </div>
 
+        <!-- Demo / Unconfigured Backend Notice Banner -->
+        <div id="login-demo-banner" class="tdk-demo-banner" style="display: none;"></div>
+
         <!-- Error Alert Banner -->
-        <div id="login-error-alert" class="tdk-error-banner" style="display: none;">
+        <div id="login-error-alert" class="tdk-error-banner" role="alert" style="display: none;">
           ⚠️ Invalid username or password! Please try again.
+        </div>
+
+        <!-- Per-User Wrong Password Attempt Meter -->
+        <div id="login-attempt-meter" class="tdk-attempt-meter" aria-live="polite" style="display: none;">
+          <div class="tdk-attempt-meter-header">
+            <span id="login-attempt-user-label" class="tdk-attempt-user"></span>
+            <span id="login-attempt-count-label" class="tdk-attempt-count">0 / 5</span>
+          </div>
+          <div id="login-attempt-dots" class="tdk-attempt-dots" aria-hidden="true">
+            <span class="tdk-attempt-dot"></span>
+            <span class="tdk-attempt-dot"></span>
+            <span class="tdk-attempt-dot"></span>
+            <span class="tdk-attempt-dot"></span>
+            <span class="tdk-attempt-dot"></span>
+          </div>
         </div>
 
         <!-- Interactive Login Form -->
@@ -111,7 +126,7 @@
           
           <!-- Username / Email Field -->
           <div class="tdk-input-group">
-            <label for="login-username-input" class="tdk-input-label">Email or Username</label>
+            <label for="login-username-input" id="login-username-label" class="tdk-input-label">Email or Username</label>
             <div class="tdk-input-wrapper">
               <span class="tdk-input-icon">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -132,7 +147,7 @@
 
           <!-- Password Field -->
           <div class="tdk-input-group">
-            <label for="login-password-input" class="tdk-input-label">Password</label>
+            <label for="login-password-input" id="login-password-label" class="tdk-input-label">Password</label>
             <div class="tdk-input-wrapper">
               <span class="tdk-input-icon">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -159,16 +174,16 @@
             </div>
           </div>
 
-          <!-- Options Row: Remember Me & Forgot Password -->
+          <!-- Options Row: Remember Me (OFF by default for shared POS security) & Forgot Password -->
           <div class="tdk-options-row">
             <label class="tdk-remember-wrapper" for="login-remember-me">
-              <input type="checkbox" id="login-remember-me" checked>
+              <input type="checkbox" id="login-remember-me">
               <span class="tdk-checkbox-box">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="20 6 9 17 4 12"></polyline>
                 </svg>
               </span>
-              <span class="tdk-remember-text">Remember me</span>
+              <span class="tdk-remember-text" id="login-remember-label">Remember me</span>
             </label>
             <a href="#forgot-password" id="btn-forgot-pin" class="forgot-pin-btn tdk-forgot-link">
               Forgot Password?
@@ -177,7 +192,7 @@
 
           <!-- Primary Submit Button -->
           <button type="submit" id="login-submit-btn" class="login-unlock-btn tdk-login-btn">
-            <span id="login-submit-label">Login</span>
+            <span id="login-submit-label">Sign In</span>
             <svg class="tdk-btn-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
               <line x1="5" y1="12" x2="19" y2="12"></line>
               <polyline points="12 5 19 12 12 19"></polyline>
@@ -186,10 +201,10 @@
 
           <!-- Divider -->
           <div class="tdk-auth-divider">
-            <span>or</span>
+            <span id="login-divider-or">or</span>
           </div>
 
-          <!-- Secondary Action: Login with PIN (Matching Screen 1) -->
+          <!-- Secondary Action: Sign in with PIN -->
           <button type="button" id="btn-login-with-pin" class="btn-login-pin-outline">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
@@ -197,7 +212,13 @@
               <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
               <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
             </svg>
-            <span>Login with PIN</span>
+            <span id="login-pin-btn-label">Sign in with PIN</span>
+          </button>
+
+          <!-- Demo Sandbox Button (Shown ONLY when public build runs without a configured backend) -->
+          <button type="button" id="btn-enter-demo-sandbox" class="btn-login-pin-outline" style="display: none; margin-top: 8px; border-style: dashed;">
+            <span>🧪</span>
+            <span id="login-demo-btn-label">Open Demo Mode (Fake Data Only)</span>
           </button>
 
           <!-- Fast Profile Access Chips removed for production security -->
@@ -209,7 +230,7 @@
           <div id="login-clock-date" style="display: none;"></div>
 
           <!-- Footer Copyright -->
-          <div class="tdk-copyright-text">
+          <div class="tdk-copyright-text" id="login-copyright-text">
             © 2026 Cambodia Print &amp; Frame Pro. All rights reserved.
           </div>
 

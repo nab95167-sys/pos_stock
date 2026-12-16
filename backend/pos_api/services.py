@@ -267,8 +267,11 @@ def void_invoice_atomic(*, actor: User, invoice_id, reason: str, approved_by: Us
     if invoice.status == Invoice.STATUS_CANCELLED or invoice.stock_restored:
         raise ValidationError('Invoice is already cancelled or stock was already restored.')
 
-    # Restore exact deducted stock movements once
-    sale_moves = StockMovement.objects.filter(reference_id=invoice.invoice_number, movement_type='SALE_DEDUCTION')
+    # Restore exact deducted stock movements once (never guess from current product setup)
+    sale_moves = list(StockMovement.objects.filter(reference_id=invoice.invoice_number, movement_type='SALE_DEDUCTION'))
+    has_tracked_items = invoice.items.filter(product__track_stock=True).exists()
+    legacy_missing_movement = (len(sale_moves) == 0 and has_tracked_items)
+
     for sm in sale_moves:
         inv_row = Inventory.objects.select_for_update().get(branch=invoice.branch, material=sm.material)
         restore_qty = abs(sm.quantity_changed)
@@ -284,11 +287,20 @@ def void_invoice_atomic(*, actor: User, invoice_id, reason: str, approved_by: Us
 
     prev_balance = invoice.balance_due_cents
     invoice.status = Invoice.STATUS_CANCELLED
-    invoice.stock_restored = True
+    invoice.payment_status = 'CANCELLED'
+    invoice.stock_restored = not legacy_missing_movement
     invoice.balance_due_cents = 0
     invoice.approved_by = approved_by or actor
     invoice.version += 1
-    invoice.save(update_fields=['status', 'stock_restored', 'balance_due_cents', 'approved_by', 'version', 'updated_at'])
+    invoice.save(update_fields=['status', 'payment_status', 'stock_restored', 'balance_due_cents', 'approved_by', 'version', 'updated_at'])
+
+    if legacy_missing_movement:
+        log_audit(
+            actor=actor, branch=invoice.branch, action='INVOICE_VOID_LEGACY_NO_MOVEMENT', entity_type='INVOICE',
+            entity_id=invoice.invoice_number,
+            updated_values={'status': 'CANCELLED', 'stock_restored': False, 'legacy_missing_movement': True},
+            approved_by=approved_by, reason='Legacy sale lacked original SALE_DEDUCTION movement; flagged for manual stock review', result='WARN'
+        )
 
     if invoice.customer and prev_balance > 0:
         invoice.customer.outstanding_balance_cents = max(0, invoice.customer.outstanding_balance_cents - prev_balance)

@@ -119,13 +119,29 @@ function run() {
     static MAX_FAILED_ATTEMPTS = _SEC.BruteForceService.MAX_FAILED_ATTEMPTS;
     static LOCKOUT_SECONDS = _SEC.BruteForceService.BASE_LOCKOUT_SECONDS;
 
+    static sanitizePolicy(policy = {}) { return _SEC.BruteForceService.sanitizePolicy(policy); }
+    static normalizeUserScope(identifier) { return _SEC.BruteForceService.normalizeUserScope(identifier); }
     static getState(scope = 'global') { return _SEC.BruteForceService.getState(scope); }
     static setState(state, scope = 'global') { return _SEC.BruteForceService.setState(state, scope); }
+    static getSummary(scope = 'global', policy = {}) { return _SEC.BruteForceService.getSummary(scope, policy); }
+    static getAllUserStatuses() { return _SEC.BruteForceService.getAllUserStatuses(); }
     static reset(scope = 'global') { return _SEC.BruteForceService.reset(scope); }
     static isLockedOut(scope = 'global') { return _SEC.BruteForceService.getLockoutRemaining(scope); }
 
-    static recordFailure(scope = 'global') {
-      const res = _SEC.BruteForceService.recordFailure(scope);
+    static unlockUser(identifier, actor = null) {
+      const res = _SEC.BruteForceService.unlockUser(identifier);
+      SecurityAuditLog.logEvent(
+        'ACCOUNT_UNLOCKED_BY_ADMIN',
+        'WARN',
+        'Login lockout and failed attempt counter cleared for "' + identifier + '".',
+        actor ? actor.id : null,
+        actor ? actor.role : null
+      );
+      return res;
+    }
+
+    static recordFailure(scope = 'global', policy = {}) {
+      const res = _SEC.BruteForceService.recordFailure(scope, policy);
       if (res.locked) {
         SecurityAuditLog.logEvent(
           'TERMINAL_LOCKOUT_TRIGGERED',

@@ -21,34 +21,46 @@ exports.handler = async function handler(event) {
       return core.jsonResponse(400, { ok: false, error: 'Username and password are required.' });
     }
 
+    const users = await core.loadUsers();
+    const user = users.find(u => u && String(u.username || '').toLowerCase() === username);
+    const userPolicy = core.sanitizeAttemptPolicy(user || {});
+
     const scope = `login:${username}`;
-    const lock = await core.checkLockout(scope);
+    const lock = await core.checkLockout(scope, userPolicy);
     if (lock.locked) {
       return core.jsonResponse(
         429,
-        { ok: false, code: 'LOCKED_OUT', remainingSeconds: lock.remainingSeconds, error: `Account temporarily locked. Try again in ${lock.remainingSeconds}s.` },
+        {
+          ok: false,
+          code: 'LOCKED_OUT',
+          attemptsUsed: lock.maxAttempts,
+          maxAttempts: lock.maxAttempts,
+          remainingAttempts: 0,
+          remainingSeconds: lock.remainingSeconds,
+          error: `Account temporarily locked due to too many wrong password attempts. Try again in ${lock.remainingSeconds}s.`
+        },
         { 'Retry-After': String(lock.remainingSeconds) }
       );
     }
-
-    const users = await core.loadUsers();
-    const user = users.find(u => u && String(u.username || '').toLowerCase() === username);
 
     // Always run scrypt verification to prevent timing-based username enumeration
     const hashToCheck = (user && user.password_hash) ? user.password_hash : core.DUMMY_HASH;
     const valid = core.verifyPassword(password, hashToCheck) && Boolean(user && user.active !== false);
 
     if (!valid) {
-      const fail = await core.recordFailure(scope);
+      const fail = await core.recordFailure(scope, userPolicy);
       return core.jsonResponse(
         fail.locked ? 429 : 401,
         {
           ok: false,
           code: fail.locked ? 'LOCKED_OUT' : 'INVALID_CREDENTIALS',
+          attemptsUsed: fail.attemptsUsed,
+          maxAttempts: fail.maxAttempts,
+          remainingAttempts: fail.remainingAttempts,
           remainingSeconds: fail.remainingSeconds,
           error: fail.locked
-            ? `Too many failed attempts. Locked for ${fail.remainingSeconds}s.`
-            : 'Invalid username or password.'
+            ? `Too many failed attempts (${fail.attemptsUsed}/${fail.maxAttempts}). Account locked for ${fail.remainingSeconds}s.`
+            : `Invalid username or password. (${fail.remainingAttempts} of ${fail.maxAttempts} attempts remaining)`
         },
         fail.locked ? { 'Retry-After': String(fail.remainingSeconds) } : {}
       );

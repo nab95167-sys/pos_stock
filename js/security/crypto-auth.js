@@ -193,9 +193,32 @@
   class BruteForceService {
     static STORAGE_KEY = 'printpro_login_security_v2';
     static MAX_FAILED_ATTEMPTS = 5;
+    static MIN_ALLOWED_ATTEMPTS = 1;
+    static MAX_ALLOWED_ATTEMPTS = 20;
     static BASE_LOCKOUT_SECONDS = 120;
+    static MIN_LOCKOUT_SECONDS = 30;
+    static MAX_LOCKOUT_SECONDS = 3600;
     static EXTENDED_LOCKOUT_SECONDS = 600;
     static PROGRESSIVE_DELAYS_MS = [0, 0, 1500, 3500, 7000];
+
+    static sanitizePolicy(policy = {}) {
+      const rawMax = parseInt(policy && (policy.maxAttempts ?? policy.max_login_attempts), 10);
+      const maxAttempts = Number.isFinite(rawMax)
+        ? Math.min(this.MAX_ALLOWED_ATTEMPTS, Math.max(this.MIN_ALLOWED_ATTEMPTS, rawMax))
+        : this.MAX_FAILED_ATTEMPTS;
+      const rawLock = parseInt(policy && (policy.lockoutSeconds ?? policy.lockout_seconds), 10);
+      const lockoutSeconds = Number.isFinite(rawLock)
+        ? Math.min(this.MAX_LOCKOUT_SECONDS, Math.max(this.MIN_LOCKOUT_SECONDS, rawLock))
+        : this.BASE_LOCKOUT_SECONDS;
+      return { maxAttempts, lockoutSeconds };
+    }
+
+    static normalizeUserScope(identifier) {
+      const clean = String(identifier || '').trim().toLowerCase();
+      if (!clean) return 'global';
+      if (clean === 'global' || clean === 'stepup' || clean.startsWith('user:')) return clean;
+      return `user:${clean}`;
+    }
 
     static _readMap() {
       try {
@@ -217,7 +240,7 @@
 
     static getState(scope = 'global') {
       const map = this._readMap();
-      return map[scope] || { failedCount: 0, lockedUntil: 0, nextAllowedAt: 0 };
+      return map[scope] || { failedCount: 0, lockedUntil: 0, nextAllowedAt: 0, lockoutCount: 0, lastFailedAt: null };
     }
 
     static setState(state, scope = 'global') {
@@ -236,15 +259,62 @@
       return 0;
     }
 
-    static recordFailure(scope = 'global') {
+    static getSummary(scope = 'global', policy = {}) {
       const st = this.getState(scope);
+      const { maxAttempts, lockoutSeconds } = this.sanitizePolicy(policy);
       const now = Date.now();
-      st.failedCount = (st.failedCount || 0) + 1;
+      const lockedHard = Boolean(st.lockedUntil && st.lockedUntil > now);
+      const delayActive = Boolean(st.nextAllowedAt && st.nextAllowedAt > now);
+      const until = Math.max(st.lockedUntil || 0, st.nextAllowedAt || 0);
+      const remainingSeconds = until > now ? Math.ceil((until - now) / 1000) : 0;
+      const failedCount = lockedHard
+        ? Math.max(st.failedCount || 0, maxAttempts)
+        : (st.lockedUntil && st.lockedUntil <= now && st.failedCount >= maxAttempts ? 0 : (st.failedCount || 0));
+      return {
+        scope,
+        failedCount,
+        maxAttempts,
+        lockoutSeconds,
+        remainingAttempts: Math.max(0, maxAttempts - failedCount),
+        locked: lockedHard,
+        cooldownActive: !lockedHard && delayActive,
+        remainingSeconds,
+        lockedUntil: st.lockedUntil || 0,
+        lockoutCount: st.lockoutCount || 0,
+        lastFailedAt: st.lastFailedAt || null
+      };
+    }
 
-      if (st.failedCount >= this.MAX_FAILED_ATTEMPTS) {
-        const lockoutSec = st.failedCount >= this.MAX_FAILED_ATTEMPTS * 2
-          ? this.EXTENDED_LOCKOUT_SECONDS
-          : this.BASE_LOCKOUT_SECONDS;
+    static getAllUserStatuses() {
+      const map = this._readMap();
+      const out = {};
+      for (const key of Object.keys(map)) {
+        if (key.startsWith('user:')) {
+          out[key.slice(5)] = this.getSummary(key);
+        }
+      }
+      return out;
+    }
+
+    static recordFailure(scope = 'global', policy = {}) {
+      const st = this.getState(scope);
+      const { maxAttempts, lockoutSeconds } = this.sanitizePolicy(policy);
+      const now = Date.now();
+
+      // If a previous hard lockout already expired, start fresh cycle while remembering prior lockoutCount
+      if (st.lockedUntil && st.lockedUntil <= now && st.failedCount >= maxAttempts) {
+        st.failedCount = 0;
+        st.lockedUntil = 0;
+        st.nextAllowedAt = 0;
+      }
+
+      st.failedCount = (st.failedCount || 0) + 1;
+      st.lastFailedAt = new Date(now).toISOString();
+
+      if (st.failedCount >= maxAttempts) {
+        st.lockoutCount = (st.lockoutCount || 0) + 1;
+        const extendedSec = Math.min(this.MAX_LOCKOUT_SECONDS, Math.max(this.EXTENDED_LOCKOUT_SECONDS, lockoutSeconds * 3));
+        const lockoutSec = st.lockoutCount >= 2 ? extendedSec : lockoutSeconds;
         st.lockedUntil = now + lockoutSec * 1000;
         st.nextAllowedAt = st.lockedUntil;
         this.setState(st, scope);
@@ -252,7 +322,11 @@
           locked: true,
           remainingSeconds: lockoutSec,
           delayMs: lockoutSec * 1000,
-          count: st.failedCount
+          count: st.failedCount,
+          maxAttempts,
+          lockoutSeconds,
+          remainingAttempts: 0,
+          lockoutCount: st.lockoutCount
         };
       }
 
@@ -261,22 +335,31 @@
       this.setState(st, scope);
       return {
         locked: false,
-        remainingAttempts: Math.max(0, this.MAX_FAILED_ATTEMPTS - st.failedCount),
+        remainingAttempts: Math.max(0, maxAttempts - st.failedCount),
+        maxAttempts,
+        lockoutSeconds,
         delayMs,
         remainingSeconds: Math.ceil(delayMs / 1000),
-        count: st.failedCount
+        count: st.failedCount,
+        lockoutCount: st.lockoutCount || 0
       };
     }
 
     static recordSuccess(scope = 'global') {
       const st = this.getState(scope);
       const prevFailures = st.failedCount || 0;
-      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0 }, scope);
+      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0, lockoutCount: 0, lastFailedAt: null }, scope);
       return { previousFailures: prevFailures };
     }
 
     static reset(scope = 'global') {
-      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0 }, scope);
+      this.setState({ failedCount: 0, lockedUntil: 0, nextAllowedAt: 0, lockoutCount: 0, lastFailedAt: null }, scope);
+    }
+
+    static unlockUser(identifier) {
+      const scope = this.normalizeUserScope(identifier);
+      this.reset(scope);
+      return { unlocked: true, scope };
     }
   }
 
