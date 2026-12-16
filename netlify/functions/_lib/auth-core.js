@@ -355,16 +355,25 @@ function bindLambdaEvent(event) {
   } catch (_) {}
 }
 
-function getNetlifyBlobStore() {
+async function getNetlifyBlobStore() {
+  let blobs = null;
+  let loadErr = null;
   try {
-    const blobs = require('@netlify/blobs');
-    if (blobs && typeof blobs.getStore === 'function') {
-      return blobs.getStore({ name: STORE_BLOB_NAME, consistency: 'strong' });
+    blobs = require('@netlify/blobs');
+  } catch (e1) {
+    loadErr = e1;
+    try {
+      blobs = await import('@netlify/blobs');
+    } catch (e2) {
+      loadErr = e2;
     }
-  } catch (e) {
-    console.error('[auth-core:blobs]', e && e.name, e && e.message);
   }
-  return null;
+  if (!blobs || typeof blobs.getStore !== 'function') {
+    const err = new Error(`Blobs module unavailable (${loadErr ? loadErr.name : 'missing'})`);
+    err.name = (loadErr && loadErr.name) || 'BlobsModuleUnavailable';
+    throw err;
+  }
+  return blobs.getStore({ name: STORE_BLOB_NAME, consistency: 'strong' });
 }
 
 function toWebHandler(lambdaHandler) {
@@ -389,10 +398,7 @@ async function storeGet(key, fallback) {
     const all = readLocalStoreJson();
     return all[key] !== undefined ? all[key] : fallback;
   }
-  const blobStore = getNetlifyBlobStore();
-  if (!blobStore) {
-    throw new Error('Persistent server auth store unavailable. Enable Netlify Blobs or set POS_USERS_STORE_FILE locally.');
-  }
+  const blobStore = await getNetlifyBlobStore();
   const data = await blobStore.get(key, { type: 'json' });
   return data !== null && data !== undefined ? data : fallback;
 }
@@ -404,10 +410,7 @@ async function storeSet(key, value) {
     writeLocalStoreJson(all);
     return;
   }
-  const blobStore = getNetlifyBlobStore();
-  if (!blobStore) {
-    throw new Error('Persistent server auth store unavailable. Enable Netlify Blobs or set POS_USERS_STORE_FILE locally.');
-  }
+  const blobStore = await getNetlifyBlobStore();
   await blobStore.setJSON(key, value);
 }
 

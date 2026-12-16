@@ -42,6 +42,7 @@ export async function handler(event) {
       ok: false,
       serverAuth: true,
       configured: true,
+      errorCode: (err && err.name) || 'StorageError',
       error: 'Authentication storage is temporarily unavailable.'
     });
   }
