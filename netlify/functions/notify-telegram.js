@@ -8,6 +8,7 @@ const core = require('./_lib/auth-core');
  * Never exposes tokens to the browser or accepts client-supplied bot tokens.
  */
 exports.handler = async function handler(event) {
+  core.bindLambdaEvent(event);
   if (event.httpMethod !== 'POST') {
     return core.jsonResponse(405, { ok: false, error: 'Method not allowed' });
   }

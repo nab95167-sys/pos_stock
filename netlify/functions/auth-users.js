@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const core = require('./_lib/auth-core');
 
 exports.handler = async function handler(event) {
+  core.bindLambdaEvent(event);
   if (!core.getSessionSecret()) {
     return core.jsonResponse(503, { ok: false, error: 'Server authentication is not configured.' });
   }

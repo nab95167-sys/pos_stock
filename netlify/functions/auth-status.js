@@ -3,6 +3,7 @@
 const core = require('./_lib/auth-core');
 
 exports.handler = async function handler(event) {
+  core.bindLambdaEvent(event);
   if (event.httpMethod !== 'GET') {
     return core.jsonResponse(405, { ok: false, error: 'Method not allowed' });
   }

@@ -345,6 +345,16 @@ function writeLocalStoreJson(data) {
   fs.renameSync(tmp, filePath);
 }
 
+function bindLambdaEvent(event) {
+  if (!event) return;
+  try {
+    const blobs = require('@netlify/blobs');
+    if (blobs && typeof blobs.connectLambda === 'function' && event.blobs) {
+      blobs.connectLambda(event);
+    }
+  } catch (_) {}
+}
+
 function getNetlifyBlobStore() {
   try {
     const blobs = require('@netlify/blobs');
@@ -563,6 +573,7 @@ module.exports = {
   buildClearCookie,
   sanitizeAttemptPolicy,
   toPublicUser,
+  bindLambdaEvent,
   loadUsers,
   saveUsers,
   checkLockout,
