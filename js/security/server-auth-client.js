@@ -285,14 +285,14 @@
       const overlay = document.createElement('div');
       overlay.id = 'pos-first-setup-overlay';
       overlay.className = 'modal-overlay active';
-      overlay.style.zIndex = '3000';
+      overlay.style.cssText = 'position: fixed; inset: 0; z-index: 100020; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(4px);';
       overlay.innerHTML = `
-        <div class="ui-modal-dialog" role="dialog" aria-modal="true" style="max-width: 460px;">
+        <div class="ui-modal-dialog" role="dialog" aria-modal="true" style="max-width: 460px; width: 100%; background: var(--bg-surface, #ffffff); border-radius: 14px; box-shadow: 0 24px 48px rgba(15, 23, 42, 0.35);">
           <div class="ui-modal-header">
             <div class="ui-modal-icon-badge">🔐</div>
             <div class="ui-modal-title-wrap">
               <div class="ui-modal-title">First-Time Super Admin Setup</div>
-              <div class="ui-modal-subtitle">Enter your Netlify POS_SETUP_CODE to create the initial owner account.</div>
+              <div class="ui-modal-subtitle">No admin account exists on this server yet. Enter your Netlify POS_SETUP_CODE to create your Super Admin login (e.g. username "superadmin").</div>
             </div>
           </div>
           <form id="pos-first-setup-form" class="ui-modal-body" autocomplete="off">
@@ -303,7 +303,7 @@
             </div>
             <div class="form-group">
               <label class="form-label font-bold" for="setup-username-input">Super Admin Username</label>
-              <input type="text" id="setup-username-input" class="form-input" required minlength="3" maxlength="32" placeholder="e.g. owner_pos">
+              <input type="text" id="setup-username-input" class="form-input" required minlength="3" maxlength="32" value="superadmin" placeholder="e.g. superadmin">
             </div>
             <div class="form-group">
               <label class="form-label font-bold" for="setup-name-input">Full Name</label>
