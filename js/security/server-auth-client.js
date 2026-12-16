@@ -181,6 +181,75 @@
       }
     }
 
+    static async requestPasswordReset(identifier) {
+      try {
+        const res = await this._fetchJson('/api/auth/reset', {
+          method: 'POST',
+          body: JSON.stringify({ step: 'request', identifier })
+        });
+        if (res.status === 404 && (!res.data || !res.data.code)) {
+          return { serverUnavailable: true };
+        }
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          status: res.status,
+          code: (res.data && res.data.code) || '',
+          user: (res.data && res.data.user) || null,
+          maskedEmail: (res.data && res.data.maskedEmail) || '',
+          channels: (res.data && res.data.channels) || [],
+          expiresInSeconds: (res.data && res.data.expiresInSeconds) || 300,
+          error: (res.data && res.data.error) || 'Failed to send reset OTP.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
+    static async verifyPasswordReset(identifier, otp) {
+      try {
+        const res = await this._fetchJson('/api/auth/reset', {
+          method: 'POST',
+          body: JSON.stringify({ step: 'verify', identifier, otp })
+        });
+        if (res.status === 404 && (!res.data || !res.data.code)) {
+          return { serverUnavailable: true };
+        }
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          status: res.status,
+          code: (res.data && res.data.code) || '',
+          attemptsLeft: (res.data && res.data.attemptsLeft),
+          verificationToken: (res.data && res.data.verificationToken) || '',
+          user: (res.data && res.data.user) || null,
+          error: (res.data && res.data.error) || 'Invalid verification code.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
+    static async completePasswordReset(identifier, verificationToken, newPassword) {
+      try {
+        const res = await this._fetchJson('/api/auth/reset', {
+          method: 'POST',
+          body: JSON.stringify({ step: 'complete', identifier, verificationToken, newPassword })
+        });
+        if (res.status === 404 && (!res.data || !res.data.code)) {
+          return { serverUnavailable: true };
+        }
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          status: res.status,
+          code: (res.data && res.data.code) || '',
+          user: (res.data && res.data.user) || null,
+          message: (res.data && res.data.message) || '',
+          error: (res.data && res.data.error) || 'Failed to update password.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
     static async logout() {
       try {
         await this._fetchJson('/api/auth/logout', { method: 'POST', body: '{}' });
@@ -241,6 +310,10 @@
               <input type="text" id="setup-name-input" class="form-input" required maxlength="80" placeholder="e.g. Shop Owner">
             </div>
             <div class="form-group">
+              <label class="form-label font-bold" for="setup-email-input">Recovery Email (for OTP Password Reset)</label>
+              <input type="email" id="setup-email-input" class="form-input" maxlength="120" placeholder="e.g. owner@gmail.com">
+            </div>
+            <div class="form-group">
               <label class="form-label font-bold" for="setup-password-input">Strong Password (min 8 characters)</label>
               <input type="password" id="setup-password-input" class="form-input" required minlength="8" maxlength="128" placeholder="At least 8 characters (no weak PINs)">
             </div>
@@ -263,6 +336,7 @@
           setupCode: overlay.querySelector('#setup-code-input').value.trim(),
           username: overlay.querySelector('#setup-username-input').value.trim(),
           name: overlay.querySelector('#setup-name-input').value.trim(),
+          email: (overlay.querySelector('#setup-email-input') ? overlay.querySelector('#setup-email-input').value : '').trim(),
           password: overlay.querySelector('#setup-password-input').value
         });
         if (submitBtn) submitBtn.disabled = false;

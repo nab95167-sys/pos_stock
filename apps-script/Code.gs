@@ -137,6 +137,62 @@ function doPost(e) {
       });
     }
 
+    if (action === 'sendEmail') {
+      try {
+        var toEmail = String((payload && payload.to) || '').trim();
+        var subject = String((payload && payload.subject) || 'Password Reset Verification Code').replace(/[\r\n]+/g, ' ').slice(0, 180);
+        var bodyText = String((payload && payload.text) || '').slice(0, 4000);
+        var accountLabel = String((payload && payload.account) || 'Staff Account').replace(/[\r\n]+/g, ' ').slice(0, 120);
+
+        if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+          return createJsonResponse({ ok: false, success: false, code: 400, message: 'Valid recipient email address is required.' });
+        }
+        if (!bodyText) {
+          return createJsonResponse({ ok: false, success: false, code: 400, message: 'Email message body is required.' });
+        }
+
+        // Per-recipient rate limit: max 5 reset emails per 10 minutes
+        var mailCacheKey = 'otp_mail_' + toEmail.toLowerCase().slice(0, 64);
+        var sentCount = parseInt(cache.get(mailCacheKey) || '0', 10);
+        if (sentCount >= 5) {
+          return createJsonResponse({ ok: false, success: false, code: 429, message: 'Too many reset emails requested. Please wait 10 minutes.' });
+        }
+        cache.put(mailCacheKey, String(sentCount + 1), 600);
+
+        MailApp.sendEmail({
+          to: toEmail,
+          subject: subject,
+          body: bodyText,
+          name: 'Cambodia Print & Frame Pro'
+        });
+
+        // Log non-sensitive audit entry in Password_Resets sheet (never logs plaintext OTP!)
+        try {
+          var resetSheet = ss.getSheetByName('Password_Resets');
+          if (!resetSheet) {
+            resetSheet = ss.insertSheet('Password_Resets');
+            formatHeaderRow(resetSheet, ['Timestamp', 'Target Account', 'Recipient (Masked)', 'Channel', 'Status']);
+          }
+          var parts = toEmail.split('@');
+          var masked = (parts[0].slice(0, 2) + '***@' + (parts[1] || ''));
+          resetSheet.appendRow([
+            new Date().toISOString(),
+            sanitizeCell(accountLabel),
+            sanitizeCell(masked),
+            'Google Apps Script Mail',
+            'OTP_SENT'
+          ]);
+        } catch (sheetLogErr) {
+          console.warn('Password_Resets audit append skipped:', sheetLogErr);
+        }
+
+        return createJsonResponse({ ok: true, success: true, channel: 'google_apps_script_mail' });
+      } catch (mailErr) {
+        console.error('Apps Script sendEmail error:', mailErr);
+        return createJsonResponse({ ok: false, success: false, code: 500, message: 'Failed to send reset email via Google Apps Script.' });
+      }
+    }
+
     if (action === 'sendTelegram') {
       try {
         var props = PropertiesService.getScriptProperties();

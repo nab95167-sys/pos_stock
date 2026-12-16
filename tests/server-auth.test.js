@@ -36,7 +36,7 @@ process.env.POS_SETUP_CODE = 'SETUP-TEST-CODE-9941-XYZ';
 delete process.env.TELEGRAM_BOT_TOKEN;
 delete process.env.TELEGRAM_CHAT_ID;
 
-let authStatus, authSetup, authLogin, authLogout, authUsers, notifyTelegram;
+let authStatus, authSetup, authLogin, authLogout, authUsers, authReset, notifyTelegram;
 
 function makeEvent(method, body = null, { cookie = '', host = 'cambodia-print-pos.netlify.app', origin = 'https://cambodia-print-pos.netlify.app', proto = 'https' } = {}) {
   const headers = {
@@ -76,6 +76,7 @@ async function run() {
   authLogin = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-login.mjs')).href);
   authLogout = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-logout.mjs')).href);
   authUsers = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-users.mjs')).href);
+  authReset = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-reset.mjs')).href);
   notifyTelegram = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/notify-telegram.mjs')).href);
   console.log('\n=== NETLIFY SERVER-AUTH & DEPLOY SECURITY SUITE ===');
 
@@ -372,6 +373,92 @@ async function run() {
     assert.strictEqual(revAll.statusCode, 200);
     const saAfterRev = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: superAdminCookie }))).body);
     assert.strictEqual(saAfterRev.authenticated, false, 'revoke_all_sessions must invalidate all prior cookies');
+  });
+
+  await test('10. Server-side OTP Password Reset via Google Apps Script Mail (/api/auth/reset): request, verify, complete & revoke old sessions', async () => {
+    // Clear owner_pos lockout from Test 4 so we can sign in cleanly for setup
+    const authCore = require(path.join(ROOT, 'netlify/functions/_lib/auth-core.js'));
+    await authCore.clearFailures('login:owner_pos');
+    const saLogin = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'OwnerStrong#2026' }));
+    assert.strictEqual(saLogin.statusCode, 200);
+    const freshSaCookie = extractCookiePair(saLogin.headers['Set-Cookie']);
+
+    const listBody = JSON.parse((await authUsers.handler(makeEvent('GET', null, { cookie: freshSaCookie }))).body);
+    const cashierObj = listBody.users.find(u => u.username === 'cashier_sokha');
+    const setEmail = await authUsers.handler(makeEvent('POST', {
+      id: cashierObj.id,
+      name: cashierObj.name,
+      role: cashierObj.role,
+      email: 'cashier.sokha@example.com'
+    }, { cookie: freshSaCookie }));
+    assert.strictEqual(setEmail.statusCode, 200);
+
+    // Without GAS or Telegram env vars -> returns 503 cleanly
+    delete process.env.GOOGLE_APPS_SCRIPT_URL;
+    delete process.env.GOOGLE_APPS_SCRIPT_TOKEN;
+    const unconf = await authReset.handler(makeEvent('POST', { step: 'request', identifier: 'cashier_sokha' }));
+    assert.strictEqual(unconf.statusCode, 503);
+
+    // Configure Google Apps Script URL + token and intercept outgoing GAS email payload
+    process.env.GOOGLE_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/demo-reset/exec';
+    process.env.GOOGLE_APPS_SCRIPT_TOKEN = 'A'.repeat(40);
+    let capturedOtp = '';
+    let capturedEmail = '';
+    authReset.__setTestDispatcher((channel, payload) => {
+      if (channel === 'gas_email') {
+        capturedEmail = payload.toEmail;
+        const m = String(payload.text || '').match(/:\s*(\d{6})/);
+        if (m) capturedOtp = m[1];
+        return { attempted: true, ok: true, channel: 'google_apps_script_mail' };
+      }
+      return { attempted: false, ok: false };
+    });
+
+    try {
+      // 1. Request OTP -> dispatched via Google Apps Script Mail, OTP never leaked in response
+      const reqRes = await authReset.handler(makeEvent('POST', { step: 'request', identifier: 'cashier_sokha' }));
+      assert.strictEqual(reqRes.statusCode, 200);
+      const reqBody = JSON.parse(reqRes.body);
+      assert.strictEqual(reqBody.ok, true);
+      assert.strictEqual(capturedEmail, 'cashier.sokha@example.com');
+      assert.strictEqual(capturedOtp.length, 6);
+      assert.ok(!reqRes.body.includes(capturedOtp), 'Plaintext OTP must never be returned in HTTP response');
+      assert.ok(reqBody.channels.includes('google_sheets_email'));
+
+      // 2. Wrong OTP fails with 401 and decrements attemptsLeft
+      const badOtp = capturedOtp === '000000' ? '111111' : '000000';
+      const badVer = await authReset.handler(makeEvent('POST', { step: 'verify', identifier: 'cashier_sokha', otp: badOtp }));
+      assert.strictEqual(badVer.statusCode, 401);
+      assert.strictEqual(JSON.parse(badVer.body).attemptsLeft, 4);
+
+      // 3. Correct OTP succeeds and returns single-use verificationToken
+      const okVer = await authReset.handler(makeEvent('POST', { step: 'verify', identifier: 'cashier_sokha', otp: capturedOtp }));
+      assert.strictEqual(okVer.statusCode, 200);
+      const vTok = JSON.parse(okVer.body).verificationToken;
+      assert.ok(vTok && vTok.startsWith('vtok_'));
+
+      // 4. Reusing consumed OTP must fail
+      const reuseOtp = await authReset.handler(makeEvent('POST', { step: 'verify', identifier: 'cashier_sokha', otp: capturedOtp }));
+      assert.strictEqual(reuseOtp.statusCode, 401);
+
+      // 5. Complete reset with weak password fails (400)
+      const weakDone = await authReset.handler(makeEvent('POST', { step: 'complete', identifier: 'cashier_sokha', verificationToken: vTok, newPassword: '1234' }));
+      assert.strictEqual(weakDone.statusCode, 400);
+
+      // 6. Complete reset with strong password updates scrypt hash on server
+      const okDone = await authReset.handler(makeEvent('POST', { step: 'complete', identifier: 'cashier_sokha', verificationToken: vTok, newPassword: 'CashierReset#2028' }));
+      assert.strictEqual(okDone.statusCode, 200);
+
+      // 7. Old password fails, new password succeeds!
+      const oldPwLogin = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'CashierRotated#2027' }));
+      assert.strictEqual(oldPwLogin.statusCode, 401);
+      const newPwLogin = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'CashierReset#2028' }));
+      assert.strictEqual(newPwLogin.statusCode, 200);
+    } finally {
+      authReset.__setTestDispatcher(null);
+      delete process.env.GOOGLE_APPS_SCRIPT_URL;
+      delete process.env.GOOGLE_APPS_SCRIPT_TOKEN;
+    }
   });
 
   // Clean up temporary test store & restore env

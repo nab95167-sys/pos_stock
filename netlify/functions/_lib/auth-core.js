@@ -23,6 +23,7 @@ const USERS_KEY = 'users_v1';
 const LOCKOUT_KEY = 'lockouts_v1';
 const REVOKED_JTI_KEY = 'revoked_jti_v1';
 const GLOBAL_REVOKE_KEY = 'global_revoked_before_v1';
+const PASSWORD_RESETS_KEY = 'password_resets_v1';
 
 const WEAK_SECRETS = new Set([
   '1234', '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999',
@@ -195,7 +196,8 @@ function base64UrlDecode(input) {
 function signSession(user) {
   const secret = getSessionSecret();
   if (!secret) throw new Error('POS_SESSION_SECRET is not configured (min 32 chars required).');
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
   const ttl = getSessionTtlSeconds();
   const payload = {
     v: 2,
@@ -205,6 +207,7 @@ function signSession(user) {
     role: user.role,
     tv: Number(user.token_version) || 1,
     iat: nowSec,
+    iatMs: nowMs,
     exp: nowSec + ttl,
     jti: crypto.randomBytes(12).toString('hex')
   };
@@ -534,19 +537,23 @@ async function revokeSessionJti(jti, expSec) {
 }
 
 async function revokeAllSessions() {
-  const nowSec = Math.floor(Date.now() / 1000);
-  await storeSet(GLOBAL_REVOKE_KEY, { revokedBeforeSec: nowSec });
-  return nowSec;
+  const nowMs = Date.now();
+  await storeSet(GLOBAL_REVOKE_KEY, { revokedBeforeMs: nowMs, revokedBeforeSec: Math.floor(nowMs / 1000) });
+  return Math.floor(nowMs / 1000);
 }
 
 async function verifySessionAsync(event, preloadedUsers = null) {
   const payload = verifySession(event);
   if (!payload) return null;
 
-  // 1. Check global revocation timestamp (e.g., emergency revoke-all or credential rotation)
+  // 1. Check global revocation timestamp (ms precision prevents same-second lockout on fresh login)
   const globalRev = await storeGet(GLOBAL_REVOKE_KEY, null);
-  if (globalRev && Number(globalRev.revokedBeforeSec) > 0 && Number(payload.iat || 0) <= Number(globalRev.revokedBeforeSec)) {
-    return null;
+  if (globalRev) {
+    const revMs = Number(globalRev.revokedBeforeMs) || (Number(globalRev.revokedBeforeSec || 0) * 1000);
+    const tokMs = Number(payload.iatMs) || (Number(payload.iat || 0) * 1000);
+    if (revMs > 0 && tokMs <= revMs) {
+      return null;
+    }
   }
 
   // 2. Check individual JTI revocation (logout)
@@ -566,6 +573,28 @@ async function verifySessionAsync(event, preloadedUsers = null) {
   if (tokenTv !== currentTv) return null;
 
   return { ...payload, role: user.role, username: user.username, name: user.name, user };
+}
+
+async function loadPasswordResets() {
+  const map = await storeGet(PASSWORD_RESETS_KEY, {});
+  return (map && typeof map === 'object') ? map : {};
+}
+
+async function savePasswordResets(map) {
+  await storeSet(PASSWORD_RESETS_KEY, map || {});
+}
+
+function hmacDigest(value) {
+  const secret = getSessionSecret() || 'fallback-disabled';
+  return crypto.createHmac('sha256', secret).update(String(value || '')).digest('hex');
+}
+
+function maskEmail(email) {
+  const s = String(email || '').trim();
+  if (!s || !s.includes('@')) return '';
+  const [local, domain] = s.split('@');
+  const shown = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return `${shown}***@${domain}`;
 }
 
 module.exports = {
@@ -599,6 +628,10 @@ module.exports = {
   toWebHandler,
   loadUsers,
   saveUsers,
+  loadPasswordResets,
+  savePasswordResets,
+  hmacDigest,
+  maskEmail,
   checkLockout,
   getAllLockouts,
   recordFailure,

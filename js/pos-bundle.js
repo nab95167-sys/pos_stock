@@ -2901,6 +2901,75 @@
       }
     }
 
+    static async requestPasswordReset(identifier) {
+      try {
+        const res = await this._fetchJson('/api/auth/reset', {
+          method: 'POST',
+          body: JSON.stringify({ step: 'request', identifier })
+        });
+        if (res.status === 404 && (!res.data || !res.data.code)) {
+          return { serverUnavailable: true };
+        }
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          status: res.status,
+          code: (res.data && res.data.code) || '',
+          user: (res.data && res.data.user) || null,
+          maskedEmail: (res.data && res.data.maskedEmail) || '',
+          channels: (res.data && res.data.channels) || [],
+          expiresInSeconds: (res.data && res.data.expiresInSeconds) || 300,
+          error: (res.data && res.data.error) || 'Failed to send reset OTP.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
+    static async verifyPasswordReset(identifier, otp) {
+      try {
+        const res = await this._fetchJson('/api/auth/reset', {
+          method: 'POST',
+          body: JSON.stringify({ step: 'verify', identifier, otp })
+        });
+        if (res.status === 404 && (!res.data || !res.data.code)) {
+          return { serverUnavailable: true };
+        }
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          status: res.status,
+          code: (res.data && res.data.code) || '',
+          attemptsLeft: (res.data && res.data.attemptsLeft),
+          verificationToken: (res.data && res.data.verificationToken) || '',
+          user: (res.data && res.data.user) || null,
+          error: (res.data && res.data.error) || 'Invalid verification code.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
+    static async completePasswordReset(identifier, verificationToken, newPassword) {
+      try {
+        const res = await this._fetchJson('/api/auth/reset', {
+          method: 'POST',
+          body: JSON.stringify({ step: 'complete', identifier, verificationToken, newPassword })
+        });
+        if (res.status === 404 && (!res.data || !res.data.code)) {
+          return { serverUnavailable: true };
+        }
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          status: res.status,
+          code: (res.data && res.data.code) || '',
+          user: (res.data && res.data.user) || null,
+          message: (res.data && res.data.message) || '',
+          error: (res.data && res.data.error) || 'Failed to update password.'
+        };
+      } catch (_) {
+        return { serverUnavailable: true };
+      }
+    }
+
     static async logout() {
       try {
         await this._fetchJson('/api/auth/logout', { method: 'POST', body: '{}' });
@@ -2961,6 +3030,10 @@
               <input type="text" id="setup-name-input" class="form-input" required maxlength="80" placeholder="e.g. Shop Owner">
             </div>
             <div class="form-group">
+              <label class="form-label font-bold" for="setup-email-input">Recovery Email (for OTP Password Reset)</label>
+              <input type="email" id="setup-email-input" class="form-input" maxlength="120" placeholder="e.g. owner@gmail.com">
+            </div>
+            <div class="form-group">
               <label class="form-label font-bold" for="setup-password-input">Strong Password (min 8 characters)</label>
               <input type="password" id="setup-password-input" class="form-input" required minlength="8" maxlength="128" placeholder="At least 8 characters (no weak PINs)">
             </div>
@@ -2983,6 +3056,7 @@
           setupCode: overlay.querySelector('#setup-code-input').value.trim(),
           username: overlay.querySelector('#setup-username-input').value.trim(),
           name: overlay.querySelector('#setup-name-input').value.trim(),
+          email: (overlay.querySelector('#setup-email-input') ? overlay.querySelector('#setup-email-input').value : '').trim(),
           password: overlay.querySelector('#setup-password-input').value
         });
         if (submitBtn) submitBtn.disabled = false;
@@ -3963,6 +4037,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
 
 
 
@@ -7711,6 +7786,30 @@
         }
       }
 
+      // Sync staff account (including recovery email, role, attempt limits & password) to Netlify Server Auth when active
+      if (_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isServerAuthActive() && typeof _SEC.ServerAuthClient.saveUser === 'function') {
+        const savedLocal = isNew ? this.users[this.users.length - 1] : this.users.find(u => u.id === userData.id);
+        if (savedLocal) {
+          const srvSave = await _SEC.ServerAuthClient.saveUser({
+            id: isNew ? undefined : savedLocal.id,
+            username: savedLocal.username,
+            name: savedLocal.name,
+            email: savedLocal.email || '',
+            role: savedLocal.role,
+            active: savedLocal.active !== false,
+            max_login_attempts: savedLocal.max_login_attempts,
+            lockout_seconds: savedLocal.lockout_seconds,
+            password: (userData.pin && String(userData.pin).trim()) ? String(userData.pin).trim() : undefined
+          });
+          if (!srvSave.serverUnavailable && !srvSave.ok) {
+            return { success: false, reason: 'SERVER_SAVE_FAILED', message: srvSave.error || 'Server rejected staff update.' };
+          }
+          if (srvSave.ok && srvSave.user && srvSave.user.id) {
+            savedLocal.id = srvSave.user.id;
+          }
+        }
+      }
+
       repo.saveUsers(this.users);
       this.emit('users:updated', { users: this.users });
       this.emit('user:changed', { user: this.currentUser });
@@ -9576,12 +9675,13 @@
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
             body: JSON.stringify({
+              token: (this.settings && this.settings.cloud_sync_token) ? String(this.settings.cloud_sync_token).trim() : '',
               action: 'sendEmail',
               payload: {
                 to: cleanEmail,
                 subject: subject,
                 text: textMessage,
-                code: otpCode
+                account: accountName
               }
             })
           });
@@ -23220,7 +23320,7 @@
       setTimeout(handleHashRoute, 200);
     }
 
-    // STEP 1 (Screen 2): Send Reset Code
+    // STEP 1 (Screen 2): Send Reset Code (Server-First via /api/auth/reset -> Google Sheets Mail / Telegram)
     async function handleStep1SendCode() {
       const isKh = i18n.getLanguage() === 'kh';
       const inputVal = (wizardEmailInput ? wizardEmailInput.value : '').trim();
@@ -23229,6 +23329,56 @@
         showWizardError(1, isKh ? 'សូមបញ្ចូល Email ឬ Username របស់អ្នក!' : 'Please enter your Email or Username!');
         if (wizardEmailInput) wizardEmailInput.focus();
         return;
+      }
+
+      if (_SEC && _SEC.ServerAuthClient && typeof _SEC.ServerAuthClient.requestPasswordReset === 'function') {
+        if (btnWizardSendCode) {
+          btnWizardSendCode.disabled = true;
+          btnWizardSendCode.innerHTML = '<span>⏳ ' + (isKh ? 'កំពុងផ្ញើកូដ...' : 'Sending...') + '</span>';
+        }
+        try {
+          const srvRes = await _SEC.ServerAuthClient.requestPasswordReset(inputVal);
+          if (srvRes && !srvRes.serverUnavailable) {
+            if (!srvRes.ok) {
+              showWizardError(1, srvRes.error || (isKh ? 'មិនអាចផ្ញើលេខកូដ OTP បានទេ!' : 'Unable to send OTP code.'));
+              return;
+            }
+            _wizardState = {
+              serverMode: true,
+              identifier: inputVal,
+              user: srvRes.user || { id: 'srv', username: inputVal, name: inputVal, role: 'STAFF' },
+              email: srvRes.maskedEmail || inputVal,
+              otp: null,
+              expiresAt: Date.now() + ((srvRes.expiresInSeconds || 300) * 1000),
+              attemptsLeft: 5,
+              verified: false,
+              verificationToken: null
+            };
+            saveWizardSessionState();
+            updateWizardUserBadges(_wizardState.user, _wizardState.email);
+            const inputOtpUrl = `${window.location.origin}${window.location.pathname}#input-otp`;
+            const otpUrlDisplay = document.getElementById('wizard-otp-url-display');
+            if (otpUrlDisplay) otpUrlDisplay.value = inputOtpUrl;
+            const channelText = Array.isArray(srvRes.channels) && srvRes.channels.length
+              ? srvRes.channels.map(ch => ch === 'google_sheets_email' ? 'Google Sheets Email' : 'Telegram').join(' + ')
+              : 'Email';
+            if (typeof app !== 'undefined' && app.showToast) {
+              app.showToast(
+                isKh ? `✅ បានផ្ញើកូដ OTP តាម ${channelText} រួចរាល់!` : `✅ Reset OTP sent via ${channelText}!`,
+                'success'
+              );
+            }
+            startWizardCountdown();
+            startWizardResendCooldown();
+            goToWizardStep(2);
+            return;
+          }
+        } finally {
+          if (btnWizardSendCode) {
+            btnWizardSendCode.disabled = false;
+            btnWizardSendCode.innerHTML = '<span>' + (isKh ? 'ផ្ញើលេខកូដកំណត់ឡើងវិញ' : 'Send Reset Code') + '</span>';
+          }
+        }
       }
 
       const users = (store && store.users && store.users.length > 0)
@@ -23463,6 +23613,29 @@
           goToWizardStep(1);
           return;
         }
+        if (_wizardState.serverMode && _SEC && _SEC.ServerAuthClient) {
+          btnWizardResend.disabled = true;
+          btnWizardResend.textContent = 'Sending...';
+          try {
+            const res = await _SEC.ServerAuthClient.requestPasswordReset(_wizardState.identifier || _wizardState.user.username);
+            if (!res.ok) {
+              showWizardError(3, res.error || 'Failed to resend code.');
+              btnWizardResend.disabled = false;
+              btnWizardResend.textContent = i18n.getLanguage() === 'kh' ? 'ផ្ញើកូដម្តងទៀត' : 'Resend Code';
+              return;
+            }
+            _wizardState.expiresAt = Date.now() + ((res.expiresInSeconds || 300) * 1000);
+            _wizardState.attemptsLeft = 5;
+            saveWizardSessionState();
+            clearOtpBoxes();
+            if (otpDigitInputs[0]) otpDigitInputs[0].focus();
+            startWizardCountdown();
+            startWizardResendCooldown();
+          } catch (_) {
+            showWizardError(3, 'Unable to resend OTP.');
+          }
+          return;
+        }
         const cryptoResend = new Uint32Array(1);
         crypto.getRandomValues(cryptoResend);
         const newOtp = (100000 + (cryptoResend[0] % 900000)).toString();
@@ -23562,14 +23735,14 @@
     }
 
     // Screen 4: Verify Code
-    function handleStep2VerifyCode() {
+    async function handleStep2VerifyCode() {
       const isKh = i18n.getLanguage() === 'kh';
 
-      if (!_wizardState || !_wizardState.otp) {
+      if (!_wizardState) {
         restoreWizardStateFromSession();
       }
 
-      if (!_wizardState || !_wizardState.otp) {
+      if (!_wizardState || (!_wizardState.serverMode && !_wizardState.otp)) {
         showWizardError(3, isKh ? 'មិនមានលេខកូដសកម្មទេ។ សូមផ្ញើលេខកូដឡើងវិញ។' : 'No active reset session. Please request a new code.');
         return;
       }
@@ -23583,6 +23756,37 @@
       if (enteredCode.length < 6) {
         showWizardError(3, isKh ? 'សូមបញ្ចូលលេខកូដឱ្យគ្រប់ ៦ ខ្ទង់!' : 'Please enter all 6 digits of the reset code!');
         return;
+      }
+
+      if (_wizardState.serverMode && _SEC && _SEC.ServerAuthClient) {
+        if (btnWizardVerifyCode) btnWizardVerifyCode.disabled = true;
+        try {
+          const srvVer = await _SEC.ServerAuthClient.verifyPasswordReset(_wizardState.identifier || _wizardState.user.username, enteredCode);
+          if (!srvVer.ok) {
+            const otpGroup = document.getElementById('wizard-otp-group');
+            if (otpGroup) {
+              otpGroup.classList.remove('error-shake');
+              void otpGroup.offsetWidth;
+              otpGroup.classList.add('error-shake');
+            }
+            if (srvVer.code === 'OTP_INVALIDATED' || srvVer.code === 'OTP_EXPIRED') {
+              _wizardState = null;
+              sessionStorage.removeItem('printpro_reset_session');
+              clearOtpBoxes();
+            }
+            showWizardError(3, srvVer.error || (isKh ? 'លេខកូដមិនត្រឹមត្រូវទេ!' : 'Invalid verification code.'));
+            return;
+          }
+          _wizardState.verified = true;
+          _wizardState.verificationToken = srvVer.verificationToken;
+          if (srvVer.user) _wizardState.user = srvVer.user;
+          saveWizardSessionState();
+          updateWizardUserBadges(_wizardState.user, _wizardState.email);
+          goToWizardStep(4);
+          return;
+        } finally {
+          if (btnWizardVerifyCode) btnWizardVerifyCode.disabled = false;
+        }
       }
 
       if (enteredCode !== _wizardState.otp) {
@@ -23757,6 +23961,35 @@
       }
 
       try {
+        if (_wizardState.serverMode && _SEC && _SEC.ServerAuthClient) {
+          if (newPass.length < 8) {
+            showWizardError(4, isKh ? 'ពាក្យសម្ងាត់ត្រូវតែមានយ៉ាងតិច ៨ តួអក្សរឡើងទៅ!' : 'Server password must be at least 8 characters long.');
+            if (wizardNewPass) wizardNewPass.focus();
+            return;
+          }
+          const srvDone = await _SEC.ServerAuthClient.completePasswordReset(
+            _wizardState.identifier || _wizardState.user.username,
+            _wizardState.verificationToken,
+            newPass
+          );
+          if (!srvDone.ok) {
+            showWizardError(4, srvDone.error || (isKh ? 'មិនអាចប្តូរពាក្យសម្ងាត់បានទេ!' : 'Failed to reset password on server.'));
+            return;
+          }
+          if (srvDone.user) _wizardState.user = srvDone.user;
+          if (typeof BruteForceDefender !== 'undefined') {
+            BruteForceDefender.unlockUser(_wizardState.user.username || _wizardState.identifier);
+            BruteForceDefender.reset('global');
+          }
+          _lastResetUser = _wizardState.user;
+          _wizardState = null;
+          sessionStorage.removeItem('printpro_reset_session');
+          if (_wizardCountdownTimer) clearInterval(_wizardCountdownTimer);
+          updateWizardUserBadges(_lastResetUser, _lastResetUser.email || '');
+          goToWizardStep(5);
+          return;
+        }
+
         const hashedPin = await SecurityUtil.hashPin(newPass);
 
         // STRICT TARGET ACCOUNT RESOLUTION:
