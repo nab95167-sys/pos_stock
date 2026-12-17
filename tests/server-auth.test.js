@@ -36,9 +36,9 @@ process.env.POS_SETUP_CODE = 'SETUP-TEST-CODE-9941-XYZ';
 delete process.env.TELEGRAM_BOT_TOKEN;
 delete process.env.TELEGRAM_CHAT_ID;
 
-let authStatus, authSetup, authLogin, authLogout, authUsers, authReset, notifyTelegram;
+let authStatus, authSetup, authLogin, authLogout, authUsers, authReset, authRegister, authGoogle, notifyTelegram;
 
-function makeEvent(method, body = null, { cookie = '', host = 'cambodia-print-pos.netlify.app', origin = 'https://cambodia-print-pos.netlify.app', proto = 'https' } = {}) {
+function makeEvent(method, body = null, { cookie = '', host = 'cambodia-print-pos.netlify.app', origin = 'https://cambodia-print-pos.netlify.app', proto = 'https', queryStringParameters = {} } = {}) {
   const headers = {
     host,
     'x-forwarded-proto': proto
@@ -48,6 +48,7 @@ function makeEvent(method, body = null, { cookie = '', host = 'cambodia-print-po
   return {
     httpMethod: method,
     headers,
+    queryStringParameters,
     body: body !== null ? JSON.stringify(body) : null,
     isBase64Encoded: false
   };
@@ -77,6 +78,8 @@ async function run() {
   authLogout = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-logout.mjs')).href);
   authUsers = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-users.mjs')).href);
   authReset = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-reset.mjs')).href);
+  authRegister = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-register.mjs')).href);
+  authGoogle = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/auth-google.mjs')).href);
   notifyTelegram = await import(pathToFileURL(path.join(ROOT, 'netlify/functions/notify-telegram.mjs')).href);
   console.log('\n=== NETLIFY SERVER-AUTH & DEPLOY SECURITY SUITE ===');
 
@@ -598,6 +601,167 @@ async function run() {
       assert.strictEqual(freshLogin.statusCode, 200);
     } finally {
       delete process.env.POS_RECOVERY_CODE;
+    }
+  });
+
+  await test('13. Staff Self-Registration (/api/auth/register): blocks login until Super Admin approves on Dashboard & clamps role', async () => {
+    // Sign in as Super Admin (recovered in Test 12) and Cashier
+    const saLogin = await authLogin.handler(makeEvent('POST', { username: 'superadmin', password: 'SuperAdminRecovered#2030' }));
+    assert.strictEqual(saLogin.statusCode, 200);
+    const saCookie = extractCookiePair(saLogin.headers['Set-Cookie']);
+
+    const cLogin = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'CashierReset#2028' }));
+    assert.strictEqual(cLogin.statusCode, 200);
+    const cCookie = extractCookiePair(cLogin.headers['Set-Cookie']);
+
+    // 1. New user registers — even if they send requested_role: 'SUPER_ADMIN', server clamps to 'CASHIER'
+    const regRes = await authRegister.handler(makeEvent('POST', {
+      name: 'Vanna Print',
+      username: 'vanna_staff',
+      email: 'vanna.staff@gmail.com',
+      password: 'VannaStrong#2026',
+      requested_role: 'SUPER_ADMIN'
+    }));
+    assert.strictEqual(regRes.statusCode, 201);
+    const regBody = JSON.parse(regRes.body);
+    assert.strictEqual(regBody.ok, true);
+    assert.strictEqual(regBody.registration.status, 'PENDING');
+    assert.strictEqual(regBody.registration.requested_role, 'CASHIER', 'Self-registration must never allow SUPER_ADMIN');
+    assert.ok(!regRes.body.includes('scrypt$'), 'Password hash must never be returned');
+
+    // 2. Pending user CANNOT log in yet (403 ACCOUNT_PENDING_APPROVAL)
+    const pendingLogin = await authLogin.handler(makeEvent('POST', { username: 'vanna_staff', password: 'VannaStrong#2026' }));
+    assert.strictEqual(pendingLogin.statusCode, 403);
+    assert.strictEqual(JSON.parse(pendingLogin.body).code, 'ACCOUNT_PENDING_APPROVAL');
+
+    // 3. Cashier CANNOT approve registrations (403)
+    const cashierApprove = await authUsers.handler(makeEvent('POST', {
+      action: 'approve_registration',
+      registrationId: regBody.registration.id,
+      role: 'CASHIER'
+    }, { cookie: cCookie }));
+    assert.strictEqual(cashierApprove.statusCode, 403);
+
+    // 4. Super Admin sees pendingRegistrations in GET /api/auth/users (without hashes) & approves as MANAGER
+    const listRes = await authUsers.handler(makeEvent('GET', null, { cookie: saCookie }));
+    assert.strictEqual(listRes.statusCode, 200);
+    const listBody = JSON.parse(listRes.body);
+    assert.ok(Array.isArray(listBody.pendingRegistrations));
+    assert.ok(listBody.pendingRegistrations.some(r => r.id === regBody.registration.id && r.status === 'PENDING'));
+    assert.ok(!listRes.body.includes('scrypt$'), 'GET /api/auth/users must never expose password hashes');
+
+    const approveRes = await authUsers.handler(makeEvent('POST', {
+      action: 'approve_registration',
+      registrationId: regBody.registration.id,
+      role: 'MANAGER'
+    }, { cookie: saCookie }));
+    assert.strictEqual(approveRes.statusCode, 200);
+    assert.strictEqual(JSON.parse(approveRes.body).user.role, 'MANAGER');
+
+    // 5. Approved user can now log in immediately!
+    const okLogin = await authLogin.handler(makeEvent('POST', { username: 'vanna_staff', password: 'VannaStrong#2026' }));
+    assert.strictEqual(okLogin.statusCode, 200);
+
+    // 6. Second applicant rejected by Super Admin -> blocked with 403 ACCOUNT_REJECTED
+    const reg2 = JSON.parse((await authRegister.handler(makeEvent('POST', {
+      name: 'Rejected Applicant',
+      username: 'rejected_user',
+      email: 'rejected@gmail.com',
+      password: 'RejectedPass#2026'
+    }))).body);
+    const rejRes = await authUsers.handler(makeEvent('POST', {
+      action: 'reject_registration',
+      registrationId: reg2.registration.id,
+      reason: 'Unknown applicant'
+    }, { cookie: saCookie }));
+    assert.strictEqual(rejRes.statusCode, 200);
+    const rejLogin = await authLogin.handler(makeEvent('POST', { username: 'rejected_user', password: 'RejectedPass#2026' }));
+    assert.strictEqual(rejLogin.statusCode, 403);
+    assert.strictEqual(JSON.parse(rejLogin.body).code, 'ACCOUNT_REJECTED');
+  });
+
+  await test('14. Direct Google Mail OAuth (/api/auth/google): CSRF state, pending approval on Dashboard & direct sign-in after approval', async () => {
+    process.env.GOOGLE_CLIENT_ID = 'test-google-client-id.apps.googleusercontent.com';
+    process.env.GOOGLE_CLIENT_SECRET = 'test-google-client-secret-placeholder';
+    const saLogin = await authLogin.handler(makeEvent('POST', { username: 'superadmin', password: 'SuperAdminRecovered#2030' }));
+    const saCookie = extractCookiePair(saLogin.headers['Set-Cookie']);
+
+    authGoogle.__setGoogleOAuthTestHook(async () => ({
+      sub: 'google-sub-100200300',
+      email: 'dara.google@gmail.com',
+      email_verified: true,
+      name: 'Dara Google'
+    }));
+
+    try {
+      // 1. /api/auth/status reports googleOAuthReady === true
+      const st = JSON.parse((await authStatus.handler(makeEvent('GET'))).body);
+      assert.strictEqual(st.googleOAuthReady, true);
+
+      // 2. Start Google OAuth -> 302 redirect to Google with signed HttpOnly state cookie
+      const startRes = await authGoogle.handler(makeEvent('GET', null, { queryStringParameters: { action: 'start' } }));
+      assert.strictEqual(startRes.statusCode, 302);
+      assert.ok(startRes.headers.Location.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'));
+      const stateCookie = extractCookiePair(startRes.headers['Set-Cookie']);
+      const stateParam = new URL(startRes.headers.Location).searchParams.get('state');
+      assert.ok(stateCookie.startsWith('pos_google_state='));
+
+      // 3. Callback with tampered state -> rejected (CSRF protection)
+      const badState = await authGoogle.handler(makeEvent('GET', null, {
+        cookie: stateCookie,
+        queryStringParameters: { code: 'demo-code', state: 'forged.9999999999.deadbeef' }
+      }));
+      assert.strictEqual(badState.statusCode, 302);
+      assert.ok(badState.headers.Location.includes('google_auth=invalid_state'));
+
+      // 4. First-time Google user callback -> creates PENDING registration (NO session cookie issued!)
+      const firstCb = await authGoogle.handler(makeEvent('GET', null, {
+        cookie: stateCookie,
+        queryStringParameters: { code: 'demo-code', state: stateParam }
+      }));
+      assert.strictEqual(firstCb.statusCode, 302);
+      assert.ok(firstCb.headers.Location.includes('google_auth=submitted'), `Expected submitted, got ${firstCb.headers.Location}`);
+      assert.ok(!JSON.stringify(firstCb.headers).includes('pos_session='), 'Pending Google user must NOT receive a session cookie');
+
+      // 5. Repeat Google login before Super Admin approval -> still pending, NO session cookie
+      const repeatCb = await authGoogle.handler(makeEvent('GET', null, {
+        cookie: stateCookie,
+        queryStringParameters: { code: 'demo-code', state: stateParam }
+      }));
+      assert.strictEqual(repeatCb.statusCode, 302);
+      assert.ok(repeatCb.headers.Location.includes('google_auth=pending'));
+
+      // 6. Super Admin sees Google registration on Dashboard list & approves it
+      const listBody = JSON.parse((await authUsers.handler(makeEvent('GET', null, { cookie: saCookie }))).body);
+      const gReg = listBody.pendingRegistrations.find(r => r.email === 'dara.google@gmail.com' && r.auth_provider === 'google');
+      assert.ok(gReg, 'Google registration must appear in pendingRegistrations');
+
+      const appRes = await authUsers.handler(makeEvent('POST', {
+        action: 'approve_registration',
+        registrationId: gReg.id,
+        role: 'CASHIER'
+      }, { cookie: saCookie }));
+      assert.strictEqual(appRes.statusCode, 200);
+
+      // 7. After Super Admin approval -> Google callback signs user directly into POS with HttpOnly session cookie!
+      const approvedCb = await authGoogle.handler(makeEvent('GET', null, {
+        cookie: stateCookie,
+        queryStringParameters: { code: 'demo-code', state: stateParam }
+      }));
+      assert.strictEqual(approvedCb.statusCode, 302);
+      assert.ok(approvedCb.headers.Location.includes('google_auth=signed_in'));
+      const setCookies = (approvedCb.multiValueHeaders && approvedCb.multiValueHeaders['Set-Cookie']) || [approvedCb.headers['Set-Cookie']];
+      const posSessCookie = setCookies.find(c => c && c.startsWith('pos_session='));
+      assert.ok(posSessCookie, 'Approved Google user must receive pos_session cookie');
+
+      const afterSt = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: extractCookiePair(posSessCookie) }))).body);
+      assert.strictEqual(afterSt.authenticated, true);
+      assert.strictEqual(afterSt.user.email, 'dara.google@gmail.com');
+      assert.strictEqual(afterSt.user.role, 'CASHIER');
+    } finally {
+      authGoogle.__setGoogleOAuthTestHook(null);
+      delete process.env.GOOGLE_CLIENT_ID;
+      delete process.env.GOOGLE_CLIENT_SECRET;
     }
   });
 

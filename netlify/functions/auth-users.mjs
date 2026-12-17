@@ -28,6 +28,10 @@ export async function handler(event) {
 
     if (event.httpMethod === 'GET') {
       const lockouts = await core.getAllLockouts();
+      const pendingRegistrations = (await core.loadPendingRegistrations().catch(() => []))
+        .map(core.toPublicRegistration)
+        .filter(Boolean)
+        .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
       return core.jsonResponse(200, {
         ok: true,
         users: users.map(u => {
@@ -46,7 +50,8 @@ export async function handler(event) {
             remainingAttempts: maxAtt
           };
           return { ...pub, loginSecurity: lockInfo };
-        })
+        }),
+        pendingRegistrations
       });
     }
 
@@ -63,6 +68,107 @@ export async function handler(event) {
         }
         const revokedAt = await core.revokeAllSessions();
         return core.jsonResponse(200, { ok: true, revokedAll: true, revokedBeforeSec: revokedAt });
+      }
+
+      if (String(body.action || '').toLowerCase() === 'approve_registration') {
+        if (actor.role !== 'SUPER_ADMIN') {
+          return core.jsonResponse(403, { ok: false, error: 'Only Super Admin can approve new account registrations.' });
+        }
+        const regId = String(body.registrationId || body.id || '').trim();
+        if (!regId) return core.jsonResponse(400, { ok: false, error: 'registrationId is required.' });
+        const regs = await core.loadPendingRegistrations();
+        const rIdx = regs.findIndex(r => r && r.id === regId);
+        if (rIdx === -1) return core.jsonResponse(404, { ok: false, error: 'Registration request not found.' });
+        const reg = regs[rIdx];
+        if (reg.status !== 'PENDING') {
+          return core.jsonResponse(409, { ok: false, error: `Registration is already ${reg.status}.` });
+        }
+        const assignedRole = String(body.role || reg.requested_role || 'CASHIER').trim().toUpperCase();
+        if (!core.VALID_ROLES.has(assignedRole) || assignedRole === 'SUPER_ADMIN') {
+          return core.jsonResponse(400, { ok: false, error: 'Invalid role for approved registration (SUPER_ADMIN cannot be assigned here).' });
+        }
+        if (users.some(u => u && String(u.username || '').toLowerCase() === String(reg.username || '').toLowerCase())) {
+          return core.jsonResponse(409, { ok: false, error: `Username "${reg.username}" already exists in active staff.` });
+        }
+        if (reg.email && users.some(u => u && u.email && String(u.email).toLowerCase() === String(reg.email).toLowerCase())) {
+          return core.jsonResponse(409, { ok: false, error: `Email "${reg.email}" already exists in active staff.` });
+        }
+
+        const nowIso = new Date().toISOString();
+        const newUser = {
+          id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+          username: reg.username,
+          name: reg.name,
+          email: reg.email || '',
+          role: assignedRole,
+          auth_provider: reg.auth_provider || 'password',
+          google_sub: reg.google_sub || null,
+          password_hash: reg.password_hash || null,
+          max_login_attempts: 5,
+          lockout_seconds: 60,
+          token_version: 1,
+          active: true,
+          approved_by: actor.username,
+          approved_at: nowIso,
+          created_at: nowIso
+        };
+        users.push(newUser);
+        await core.saveUsers(users);
+
+        regs[rIdx] = {
+          ...reg,
+          password_hash: null, // scrub hash from registration archive once moved to users
+          status: 'APPROVED',
+          approved_role: assignedRole,
+          reviewed_by: actor.username,
+          reviewed_at: nowIso
+        };
+        await core.savePendingRegistrations(regs);
+
+        core.sendTelegramNotification([
+          `✅ <b>[ACCOUNT APPROVED] Cambodia Print &amp; Frame Pro</b>`,
+          `👤 <b>Staff:</b> ${String(newUser.name || '').replace(/[<>&]/g, '')} (@${String(newUser.username || '').replace(/[<>&]/g, '')})`,
+          `🛡️ <b>Role:</b> ${assignedRole}`,
+          `🔑 <b>Login Type:</b> ${newUser.auth_provider === 'google' ? 'Google Mail' : 'Password'}`,
+          `👮 <b>Approved by:</b> @${String(actor.username || '').replace(/[<>&]/g, '')}`
+        ].join('\n')).catch(() => {});
+
+        return core.jsonResponse(200, {
+          ok: true,
+          approved: true,
+          user: core.toPublicUser(newUser),
+          registration: core.toPublicRegistration(regs[rIdx])
+        });
+      }
+
+      if (String(body.action || '').toLowerCase() === 'reject_registration') {
+        if (actor.role !== 'SUPER_ADMIN') {
+          return core.jsonResponse(403, { ok: false, error: 'Only Super Admin can reject account registrations.' });
+        }
+        const regId = String(body.registrationId || body.id || '').trim();
+        if (!regId) return core.jsonResponse(400, { ok: false, error: 'registrationId is required.' });
+        const regs = await core.loadPendingRegistrations();
+        const rIdx = regs.findIndex(r => r && r.id === regId);
+        if (rIdx === -1) return core.jsonResponse(404, { ok: false, error: 'Registration request not found.' });
+        const reg = regs[rIdx];
+        if (reg.status !== 'PENDING') {
+          return core.jsonResponse(409, { ok: false, error: `Registration is already ${reg.status}.` });
+        }
+        const nowIso = new Date().toISOString();
+        regs[rIdx] = {
+          ...reg,
+          password_hash: null,
+          status: 'REJECTED',
+          reject_reason: String(body.reason || 'Declined by Super Admin').trim().slice(0, 200),
+          reviewed_by: actor.username,
+          reviewed_at: nowIso
+        };
+        await core.savePendingRegistrations(regs);
+        return core.jsonResponse(200, {
+          ok: true,
+          rejected: true,
+          registration: core.toPublicRegistration(regs[rIdx])
+        });
       }
 
       if (String(body.action || '').toLowerCase() === 'unlock') {

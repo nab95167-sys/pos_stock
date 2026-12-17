@@ -26,6 +26,44 @@ export async function handler(event) {
       String(u.username || '').trim().toLowerCase() === identifier ||
       (u.email && String(u.email).trim().toLowerCase() === identifier)
     ));
+
+    // If not an approved user yet, check if they have a pending or rejected registration
+    if (!user) {
+      const pendingRegs = await core.loadPendingRegistrations().catch(() => []);
+      const matchedReg = pendingRegs.find(r => r && (
+        String(r.username || '').trim().toLowerCase() === identifier ||
+        (r.email && String(r.email).trim().toLowerCase() === identifier)
+      ));
+      if (matchedReg && matchedReg.status === 'PENDING') {
+        const regPassOk = matchedReg.password_hash
+          ? (core.verifyPassword(rawPassword, matchedReg.password_hash) ||
+             (trimmedPassword !== rawPassword && core.verifyPassword(trimmedPassword, matchedReg.password_hash)))
+          : false;
+        if (regPassOk || matchedReg.auth_provider === 'google') {
+          return core.jsonResponse(403, {
+            ok: false,
+            code: 'ACCOUNT_PENDING_APPROVAL',
+            error: 'Your account registration is waiting for Super Admin approval on the Dashboard.'
+          });
+        }
+      }
+      if (matchedReg && matchedReg.status === 'REJECTED') {
+        return core.jsonResponse(403, {
+          ok: false,
+          code: 'ACCOUNT_REJECTED',
+          error: 'Your registration request was not approved by Super Admin.'
+        });
+      }
+    }
+
+    if (user && user.active !== false && user.auth_provider === 'google' && !user.password_hash) {
+      return core.jsonResponse(400, {
+        ok: false,
+        code: 'GOOGLE_ACCOUNT_ONLY',
+        error: 'This account uses Google Sign-In. Please click "Continue with Google" to sign in.'
+      });
+    }
+
     const userPolicy = core.sanitizeAttemptPolicy(user || {});
 
     const canonicalKey = user ? String(user.username || identifier).trim().toLowerCase() : identifier;

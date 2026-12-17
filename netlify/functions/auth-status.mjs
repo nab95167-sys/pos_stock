@@ -9,6 +9,7 @@ export async function handler(event) {
   const configured = Boolean(core.getSessionSecret());
   const setupCodeReady = Boolean(core.getSetupCode());
   const recoveryReady = Boolean(core.getRecoveryCode());
+  const googleOAuthReady = Boolean(core.getGoogleOAuthConfig());
   if (!configured) {
     return core.jsonResponse(200, {
       ok: true,
@@ -16,6 +17,7 @@ export async function handler(event) {
       configured: false,
       setupCodeReady,
       recoveryReady,
+      googleOAuthReady,
       initialized: false,
       authenticated: false,
       user: null,
@@ -28,6 +30,11 @@ export async function handler(event) {
     const initialized = users.some(u => u && u.role === 'SUPER_ADMIN' && u.active !== false);
     const session = await core.verifySessionAsync(event, users);
     const activeUser = (session && session.user) ? core.toPublicUser(session.user) : null;
+    let pendingRegistrationsCount = 0;
+    if (activeUser && (activeUser.role === 'SUPER_ADMIN' || activeUser.role === 'ADMIN')) {
+      const pending = await core.loadPendingRegistrations().catch(() => []);
+      pendingRegistrationsCount = pending.filter(r => r && r.status === 'PENDING').length;
+    }
 
     return core.jsonResponse(200, {
       ok: true,
@@ -35,9 +42,11 @@ export async function handler(event) {
       configured: true,
       setupCodeReady,
       recoveryReady,
+      googleOAuthReady,
       initialized,
       authenticated: Boolean(activeUser),
-      user: activeUser
+      user: activeUser,
+      ...(activeUser && (activeUser.role === 'SUPER_ADMIN' || activeUser.role === 'ADMIN') ? { pendingRegistrationsCount } : {})
     });
   } catch (err) {
     console.error('[auth-status]', err && err.name, err && err.message);

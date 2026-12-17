@@ -24,6 +24,7 @@ const LOCKOUT_KEY = 'lockouts_v1';
 const REVOKED_JTI_KEY = 'revoked_jti_v1';
 const GLOBAL_REVOKE_KEY = 'global_revoked_before_v1';
 const PASSWORD_RESETS_KEY = 'password_resets_v1';
+const PENDING_REGISTRATIONS_KEY = 'pending_registrations_v1';
 
 const WEAK_SECRETS = new Set([
   '1234', '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999',
@@ -32,6 +33,7 @@ const WEAK_SECRETS = new Set([
 ]);
 
 const VALID_ROLES = new Set(['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'CASHIER', 'ACCOUNTANT', 'INVENTORY_STAFF']);
+const SELF_REGISTER_ROLES = new Set(['CASHIER', 'INVENTORY_STAFF', 'ACCOUNTANT', 'MANAGER']);
 
 function constantTimeEquals(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -57,6 +59,21 @@ function getRecoveryCode() {
   const code = String(process.env.POS_RECOVERY_CODE || '').trim();
   if (code.length < 12) return null;
   return code;
+}
+
+function getGoogleOAuthConfig() {
+  const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  if (!clientId || !clientSecret) return null;
+  return { clientId, clientSecret };
+}
+
+function validateEmail(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (!clean || clean.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) {
+    return { valid: false, error: 'Please enter a valid email address.' };
+  }
+  return { valid: true, email: clean };
 }
 
 function getSessionTtlSeconds() {
@@ -321,10 +338,28 @@ function toPublicUser(u) {
     name: u.name,
     role: u.role,
     email: u.email || '',
+    auth_provider: u.auth_provider || 'password',
     active: u.active !== false,
     max_login_attempts: policy.maxAttempts,
     lockout_seconds: policy.lockoutSeconds,
     created_at: u.created_at || null
+  };
+}
+
+function toPublicRegistration(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    username: r.username,
+    name: r.name,
+    email: r.email || '',
+    requested_role: r.requested_role || 'CASHIER',
+    auth_provider: r.auth_provider || 'password',
+    status: r.status || 'PENDING',
+    created_at: r.created_at || null,
+    reviewed_by: r.reviewed_by || null,
+    reviewed_at: r.reviewed_at || null,
+    reject_reason: r.reject_reason || ''
   };
 }
 
@@ -393,11 +428,33 @@ function toWebHandler(lambdaHandler) {
     }
     const method = String((req && req.method) || 'GET').toUpperCase();
     const body = (method === 'GET' || method === 'HEAD') ? '' : await req.text();
-    const event = { httpMethod: method, headers, body, isBase64Encoded: false };
+    const queryStringParameters = {};
+    const rawUrl = (req && req.url) ? String(req.url) : '';
+    if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        parsed.searchParams.forEach((v, k) => { queryStringParameters[k] = v; });
+      } catch (_) {}
+    }
+    const event = { httpMethod: method, headers, body, rawUrl, queryStringParameters, isBase64Encoded: false };
     const res = await lambdaHandler(event);
+    const outHeaders = new Headers();
+    const rawHeaders = (res && res.headers) || {};
+    for (const k of Object.keys(rawHeaders)) {
+      if (rawHeaders[k] !== undefined && rawHeaders[k] !== null) {
+        outHeaders.set(k, String(rawHeaders[k]));
+      }
+    }
+    const multi = (res && res.multiValueHeaders) || {};
+    for (const k of Object.keys(multi)) {
+      const vals = Array.isArray(multi[k]) ? multi[k] : [multi[k]];
+      for (const v of vals) {
+        if (v !== undefined && v !== null) outHeaders.append(k, String(v));
+      }
+    }
     return new Response(res && res.body ? res.body : '', {
       status: (res && res.statusCode) || 200,
-      headers: (res && res.headers) || {}
+      headers: outHeaders
     });
   };
 }
@@ -590,6 +647,42 @@ async function savePasswordResets(map) {
   await storeSet(PASSWORD_RESETS_KEY, map || {});
 }
 
+async function loadPendingRegistrations() {
+  const list = await storeGet(PENDING_REGISTRATIONS_KEY, []);
+  return Array.isArray(list) ? list : [];
+}
+
+async function savePendingRegistrations(list) {
+  await storeSet(PENDING_REGISTRATIONS_KEY, Array.isArray(list) ? list : []);
+}
+
+async function sendTelegramNotification(htmlText) {
+  const botToken = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = String(process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!botToken || !chatId || !htmlText) return { ok: false, skipped: true };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: String(htmlText).slice(0, 4096),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true
+      })
+    });
+    const data = await resp.json().catch(() => ({}));
+    return { ok: Boolean(resp.ok && data && data.ok) };
+  } catch (_) {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function hmacDigest(value) {
   const secret = getSessionSecret() || 'fallback-disabled';
   return crypto.createHmac('sha256', secret).update(String(value || '')).digest('hex');
@@ -607,18 +700,22 @@ module.exports = {
   SESSION_COOKIE_NAME,
   MAX_FAILED_ATTEMPTS,
   VALID_ROLES,
+  SELF_REGISTER_ROLES,
   DUMMY_HASH,
   constantTimeEquals,
   getSessionSecret,
   getSetupCode,
   getRecoveryCode,
+  getGoogleOAuthConfig,
   getSessionTtlSeconds,
   securityHeaders,
   jsonResponse,
   parseJsonBody,
+  parseCookies,
   getHeader,
   checkSameOrigin,
   validateUsername,
+  validateEmail,
   validateNewSecret,
   hashPassword,
   verifyPassword,
@@ -631,12 +728,16 @@ module.exports = {
   buildClearCookie,
   sanitizeAttemptPolicy,
   toPublicUser,
+  toPublicRegistration,
   bindLambdaEvent,
   toWebHandler,
   loadUsers,
   saveUsers,
   loadPasswordResets,
   savePasswordResets,
+  loadPendingRegistrations,
+  savePendingRegistrations,
+  sendTelegramNotification,
   hmacDigest,
   maskEmail,
   checkLockout,

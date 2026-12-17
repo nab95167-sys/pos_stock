@@ -2868,9 +2868,77 @@
       try {
         const res = await this._fetchJson('/api/auth/users', { method: 'GET' });
         if (res.status === 404) return { ok: false, serverUnavailable: true };
-        return { ok: Boolean(res.ok && res.data && res.data.ok), users: (res.data && res.data.users) || [], error: (res.data && res.data.error) || '' };
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          users: (res.data && res.data.users) || [],
+          pendingRegistrations: (res.data && res.data.pendingRegistrations) || [],
+          error: (res.data && res.data.error) || ''
+        };
       } catch (_) {
         return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async registerAccount({ name, username, email, password, requested_role = 'CASHIER' }) {
+      try {
+        const res = await this._fetchJson('/api/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({ name, username, email, password, requested_role })
+        });
+        if (res.status === 404 && (!res.data || !res.data.code)) {
+          return { ok: false, serverUnavailable: true };
+        }
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          status: res.status,
+          code: (res.data && res.data.code) || '',
+          registration: (res.data && res.data.registration) || null,
+          message: (res.data && res.data.message) || '',
+          error: (res.data && res.data.error) || 'Registration failed.'
+        };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async approveRegistration(registrationId, role) {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'approve_registration', registrationId, role })
+        });
+        if (res.status === 404 && (!res.data || !res.data.error)) return { ok: false, serverUnavailable: true };
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          user: (res.data && res.data.user) || null,
+          registration: (res.data && res.data.registration) || null,
+          error: (res.data && res.data.error) || ''
+        };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static async rejectRegistration(registrationId, reason = '') {
+      try {
+        const res = await this._fetchJson('/api/auth/users', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'reject_registration', registrationId, reason })
+        });
+        if (res.status === 404 && (!res.data || !res.data.error)) return { ok: false, serverUnavailable: true };
+        return {
+          ok: Boolean(res.ok && res.data && res.data.ok),
+          registration: (res.data && res.data.registration) || null,
+          error: (res.data && res.data.error) || ''
+        };
+      } catch (_) {
+        return { ok: false, serverUnavailable: true };
+      }
+    }
+
+    static startGoogleAuth() {
+      if (typeof window !== 'undefined' && window.location) {
+        window.location.href = '/api/auth/google?action=start';
       }
     }
 
@@ -3192,6 +3260,183 @@
         overlay.remove();
         if (typeof onRecovered === 'function') onRecovered(res.user);
       };
+    }
+
+    /**
+     * Render Staff Account Registration Modal (supports direct Google Mail registration
+     * AND Email + Password registration; all new accounts await Super Admin approval).
+     */
+    static showRegisterModal({ isKh = false, googleOAuthReady = false, onSubmitted, onLocalFallback } = {}) {
+      if (typeof document === 'undefined' || !document.body) return;
+      const existing = document.getElementById('pos-register-overlay');
+      if (existing) existing.remove();
+
+      const overlay = document.createElement('div');
+      overlay.id = 'pos-register-overlay';
+      overlay.className = 'modal-overlay active';
+      overlay.style.cssText = 'position: fixed; inset: 0; z-index: 100020; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(4px); overflow-y: auto;';
+      overlay.innerHTML = `
+        <div class="ui-modal-dialog" role="dialog" aria-modal="true" style="max-width: 470px; width: 100%; background: var(--bg-surface, #ffffff); border-radius: 16px; box-shadow: 0 24px 48px rgba(15, 23, 42, 0.35); max-height: 92vh; overflow-y: auto;">
+          <div class="ui-modal-header" style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;">
+            <div style="display: flex; align-items: flex-start; gap: 12px;">
+              <div class="ui-modal-icon-badge">📝</div>
+              <div class="ui-modal-title-wrap">
+                <div class="ui-modal-title">${isKh ? 'ចុះឈ្មោះគណនីបុគ្គលិកថ្មី' : 'Register Staff Account'}</div>
+                <div class="ui-modal-subtitle">${isKh ? 'ចុះឈ្មោះដោយផ្ទាល់ជាមួយ Google Mail ឬបំពេញទម្រង់ខាងក្រោម។ គណនីថ្មីទាំងអស់ត្រូវរង់ចាំការអនុម័តពី Super Admin លើ Dashboard។' : 'Register directly with Google Mail or email & password. New accounts require Super Admin approval on the Dashboard.'}</div>
+              </div>
+            </div>
+            <button type="button" id="btn-close-register-modal" aria-label="Close" style="background: transparent; border: none; font-size: 20px; line-height: 1; cursor: pointer; color: #64748b; padding: 4px 6px;">✕</button>
+          </div>
+          <div class="ui-modal-body" style="padding-top: 8px;">
+            <button type="button" id="btn-register-google-oauth" class="btn w-full" style="display: flex; align-items: center; justify-content: center; gap: 10px; padding: 11px 16px; border: 1.5px solid #cbd5e1; border-radius: 10px; background: #ffffff; color: #0f172a; font-weight: 700; cursor: pointer; font-size: 14px;">
+              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+              </svg>
+              <span>${isKh ? 'ចុះឈ្មោះ / ចូលដោយផ្ទាល់ជាមួយ Google Mail' : 'Continue Directly with Google Mail'}</span>
+            </button>
+            ${!googleOAuthReady ? `
+              <div style="font-size: 11.5px; color: #64748b; margin-top: 6px; text-align: center;">
+                ${isKh ? '💡 Google Mail ត្រូវការ GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET នៅលើ Netlify' : '💡 Requires GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in Netlify env vars'}
+              </div>
+            ` : ''}
+
+            <div style="display: flex; align-items: center; gap: 10px; margin: 14px 0; color: #94a3b8; font-size: 12px;">
+              <div style="flex: 1; height: 1px; background: #e2e8f0;"></div>
+              <span>${isKh ? 'ឬ ចុះឈ្មោះដោយ Email & ពាក្យសម្ងាត់' : 'or register with email & password'}</span>
+              <div style="flex: 1; height: 1px; background: #e2e8f0;"></div>
+            </div>
+
+            <form id="pos-register-form" autocomplete="off">
+              <div id="pos-register-error" class="ui-modal-error" style="display: none; margin-bottom: 10px;"></div>
+              <div id="pos-register-success" style="display: none; margin-bottom: 10px; padding: 12px 14px; border-radius: 10px; background: #ecfdf5; border: 1.5px solid #86efac; color: #166534; font-size: 13px; font-weight: 600;"></div>
+
+              <div class="form-group">
+                <label class="form-label font-bold" for="reg-name-input">${isKh ? 'ឈ្មោះពេញ (Full Name)' : 'Full Name'}</label>
+                <input type="text" id="reg-name-input" class="form-input" required minlength="2" maxlength="80" placeholder="${isKh ? 'ឧ. សុខា ចាន់' : 'e.g. Sokha Chan'}">
+              </div>
+
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <div class="form-group">
+                  <label class="form-label font-bold" for="reg-username-input">${isKh ? 'ឈ្មោះគណនី (Username)' : 'Username'}</label>
+                  <input type="text" id="reg-username-input" class="form-input" required minlength="3" maxlength="32" placeholder="e.g. sokha_pos">
+                </div>
+                <div class="form-group">
+                  <label class="form-label font-bold" for="reg-role-input">${isKh ? 'តួនាទីស្នើសុំ (Role)' : 'Requested Role'}</label>
+                  <select id="reg-role-input" class="form-select">
+                    <option value="CASHIER">${isKh ? 'អ្នកគិតលុយ (Cashier)' : 'Cashier'}</option>
+                    <option value="INVENTORY_STAFF">${isKh ? 'បុគ្គលិកឃ្លាំង (Inventory)' : 'Inventory Staff'}</option>
+                    <option value="ACCOUNTANT">${isKh ? 'គណនេយ្យករ (Accountant)' : 'Accountant'}</option>
+                    <option value="MANAGER">${isKh ? 'អ្នកគ្រប់គ្រង (Manager)' : 'Manager'}</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label font-bold" for="reg-email-input">${isKh ? 'អ៊ីមែល (Google Mail / Email)' : 'Google Mail / Email'}</label>
+                <input type="email" id="reg-email-input" class="form-input" required maxlength="120" placeholder="e.g. staff@gmail.com">
+              </div>
+
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <div class="form-group">
+                  <label class="form-label font-bold" for="reg-pass-input">${isKh ? 'ពាក្យសម្ងាត់ (យ៉ាងតិច ៨ តួ)' : 'Password (min 8 chars)'}</label>
+                  <input type="password" id="reg-pass-input" class="form-input" required minlength="8" maxlength="128" placeholder="••••••••">
+                </div>
+                <div class="form-group">
+                  <label class="form-label font-bold" for="reg-pass-confirm">${isKh ? 'បញ្ជាក់ពាក្យសម្ងាត់' : 'Confirm Password'}</label>
+                  <input type="password" id="reg-pass-confirm" class="form-input" required minlength="8" maxlength="128" placeholder="••••••••">
+                </div>
+              </div>
+
+              <div style="font-size: 11.5px; color: #475569; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; margin-bottom: 12px;">
+                🛡️ ${isKh ? 'សុវត្ថិភាព៖ ក្រោយចុះឈ្មោះ គណនីរបស់អ្នកនឹងស្ថិតក្នុងស្ថានភាព <b>រង់ចាំអនុម័ត (Pending)</b> រហូតដល់ Super Admin អនុម័តលើ Dashboard។' : 'Security: After submitting, your account stays <b>Pending</b> until Super Admin approves it on the Dashboard.'}
+              </div>
+
+              <div class="ui-modal-footer" style="padding: 4px 0 0; background: transparent; border-top: none; display: flex; gap: 8px;">
+                <button type="button" id="btn-cancel-register-modal" class="btn btn-outline" style="flex: 0 0 auto;">${isKh ? 'បោះបង់' : 'Cancel'}</button>
+                <button type="submit" id="btn-submit-register" class="btn btn-primary w-full font-bold">${isKh ? 'បញ្ជូនសំណើចុះឈ្មោះ' : 'Submit Registration'}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const closeModal = () => overlay.remove();
+      const btnClose = overlay.querySelector('#btn-close-register-modal');
+      const btnCancel = overlay.querySelector('#btn-cancel-register-modal');
+      if (btnClose) btnClose.onclick = closeModal;
+      if (btnCancel) btnCancel.onclick = closeModal;
+
+      const googleBtn = overlay.querySelector('#btn-register-google-oauth');
+      const errBox = overlay.querySelector('#pos-register-error');
+      const okBox = overlay.querySelector('#pos-register-success');
+
+      if (googleBtn) {
+        googleBtn.onclick = () => {
+          if (errBox) errBox.style.display = 'none';
+          if (!ServerAuthClient.isServerAuthActive() && !googleOAuthReady) {
+            if (errBox) {
+              errBox.textContent = isKh
+                ? '⚠️ Google Sign-In ដំណើរការតែលើម៉ាស៊ីនមេ Netlify ដែលបានកំណត់ GOOGLE_CLIENT_ID និង GOOGLE_CLIENT_SECRET ប៉ុណ្ណោះ។'
+                : '⚠️ Google Mail Sign-In requires GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Netlify Environment Variables.';
+              errBox.style.display = 'block';
+            }
+            return;
+          }
+          ServerAuthClient.startGoogleAuth();
+        };
+      }
+
+      const form = overlay.querySelector('#pos-register-form');
+      const submitBtn = overlay.querySelector('#btn-submit-register');
+      if (form) {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          if (errBox) errBox.style.display = 'none';
+          if (okBox) okBox.style.display = 'none';
+
+          const name = overlay.querySelector('#reg-name-input').value.trim();
+          const username = overlay.querySelector('#reg-username-input').value.trim().toLowerCase();
+          const email = overlay.querySelector('#reg-email-input').value.trim().toLowerCase();
+          const requested_role = overlay.querySelector('#reg-role-input').value;
+          const password = overlay.querySelector('#reg-pass-input').value.trim();
+          const confirm = overlay.querySelector('#reg-pass-confirm').value.trim();
+
+          if (password.length < 8) {
+            errBox.textContent = isKh ? 'ពាក្យសម្ងាត់ត្រូវតែមានយ៉ាងតិច ៨ តួអក្សរ!' : 'Password must be at least 8 characters long.';
+            errBox.style.display = 'block';
+            return;
+          }
+          if (password !== confirm) {
+            errBox.textContent = isKh ? 'ពាក្យសម្ងាត់ទាំងពីរមិនដូចគ្នាទេ!' : 'Passwords do not match.';
+            errBox.style.display = 'block';
+            return;
+          }
+
+          if (submitBtn) submitBtn.disabled = true;
+          let res = await ServerAuthClient.registerAccount({ name, username, email, password, requested_role });
+          if (res && res.serverUnavailable && typeof onLocalFallback === 'function') {
+            res = await onLocalFallback({ name, username, email, password, requested_role });
+          }
+          if (submitBtn) submitBtn.disabled = false;
+
+          if (!res || !res.ok) {
+            errBox.textContent = (res && res.error) || (isKh ? 'មិនអាចចុះឈ្មោះបានទេ។' : 'Unable to submit registration.');
+            errBox.style.display = 'block';
+            return;
+          }
+
+          okBox.textContent = isKh
+            ? `✅ បានផ្ញើសំណើចុះឈ្មោះសម្រាប់ @${username} រួចរាល់! សូមរង់ចាំ Super Admin អនុម័តលើ Dashboard មុនពេលចូលប្រព័ន្ធ។`
+            : `✅ Registration submitted for @${username}! Please wait for Super Admin approval on the Dashboard before signing in.`;
+          okBox.style.display = 'block';
+          form.reset();
+          if (typeof onSubmitted === 'function') onSubmitted(res.registration);
+        };
+      }
     }
   }
 
@@ -4159,6 +4404,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
 
 
 
@@ -13251,6 +13497,10 @@
             </div>
           </div>
 
+          ${AuthService.getCurrentUser() && AuthService.getCurrentUser().role === 'SUPER_ADMIN' ? `
+            <div id="dash-pending-approvals-host" style="margin-bottom: 18px;"></div>
+          ` : ''}
+
           <div class="pro-kpi-5grid">
             <div class="kpi-card">
               <div class="kpi-top">
@@ -13419,6 +13669,230 @@
       if (posBtn) posBtn.onclick = () => this.onNavigate('pos');
       if (invBtn) invBtn.onclick = () => this.onNavigate('inventory');
       if (viewAllInv) viewAllInv.onclick = () => this.onNavigate('invoices');
+
+      const curUser = AuthService.getCurrentUser();
+      if (curUser && curUser.role === 'SUPER_ADMIN') {
+        this.loadPendingRegistrationsPanel();
+      }
+    }
+
+    async loadPendingRegistrationsPanel() {
+      const host = this.container ? this.container.querySelector('#dash-pending-approvals-host') : null;
+      if (!host) return;
+      const isKh = i18n.getLanguage() === 'kh';
+
+      let list = [];
+      let serverBacked = false;
+      if (_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isServerAuthActive()) {
+        const res = await _SEC.ServerAuthClient.listUsers();
+        if (res && res.ok) {
+          serverBacked = true;
+          list = Array.isArray(res.pendingRegistrations) ? res.pendingRegistrations : [];
+        }
+      }
+      if (!serverBacked) {
+        try {
+          list = JSON.parse(localStorage.getItem('printpro_pending_registrations') || '[]');
+        } catch (_) {
+          list = [];
+        }
+      }
+
+      const pending = list.filter(r => r && r.status === 'PENDING');
+      const recentReviewed = list.filter(r => r && r.status !== 'PENDING').slice(0, 5);
+
+      host.innerHTML = `
+        <div class="card" id="dash-pending-approvals-card" style="padding: 16px 18px; border: 1.5px solid ${pending.length > 0 ? '#f59e0b' : 'var(--border-color)'}; background: ${pending.length > 0 ? 'linear-gradient(135deg, rgba(254,243,199,0.28), var(--bg-surface))' : 'var(--bg-surface)'};">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <span style="font-size: 20px;">🛡️</span>
+              <div>
+                <div style="font-weight: 800; font-size: 14.5px; color: var(--text-main); display: flex; align-items: center; gap: 8px;">
+                  <span>${isKh ? 'សំណើចុះឈ្មោះគណនីរង់ចាំការអនុម័ត (Super Admin)' : 'Pending Account Approvals (Super Admin)'}</span>
+                  <span class="badge ${pending.length > 0 ? 'badge-warning' : 'badge-success'}" style="font-size: 11px; font-weight: 800;">
+                    ${pending.length} ${isKh ? 'រង់ចាំ' : 'Pending'}
+                  </span>
+                </div>
+                <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                  ${pending.length > 0
+                    ? (isKh ? 'ពិនិត្យតួនាទី រួចចុច "អនុម័ត" ដើម្បីអនុញ្ញាតឱ្យបុគ្គលិកចូលប្រើ POS (រួមទាំងគណនី Google Mail)។' : 'Review assigned roles and click Approve to grant POS access (including Google Mail sign-ups).')
+                    : (isKh ? '✅ មិនមានសំណើចុះឈ្មោះថ្មីរង់ចាំការអនុម័តទេ។' : '✅ No pending staff registrations waiting for approval.')}
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline" id="btn-dash-refresh-approvals">
+              🔄 ${isKh ? 'ផ្ទុកឡើងវិញ' : 'Refresh'}
+            </button>
+          </div>
+
+          ${pending.length > 0 ? `
+            <div class="table-container" style="margin-top: 14px; border-radius: 10px; overflow-x: auto;">
+              <table class="app-table">
+                <thead>
+                  <tr>
+                    <th>${isKh ? 'បុគ្គលិក (Staff)' : 'Applicant'}</th>
+                    <th>${isKh ? 'អ៊ីមែល (Email)' : 'Email'}</th>
+                    <th>${isKh ? 'ប្រភេទចុះឈ្មោះ' : 'Method'}</th>
+                    <th>${isKh ? 'កំណត់តួនាទី (Role)' : 'Assign Role'}</th>
+                    <th style="text-align: right;">${isKh ? 'សកម្មភាព' : 'Actions'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${pending.map(r => {
+                    const roleSel = r.requested_role || 'CASHIER';
+                    const isGoogle = r.auth_provider === 'google';
+                    return `
+                      <tr data-reg-row="${SecurityUtil.escapeHtml(r.id)}">
+                        <td>
+                          <div class="font-bold" style="color: var(--text-main);">${SecurityUtil.escapeHtml(r.name || r.username)}</div>
+                          <div style="font-size: 11.5px; color: var(--text-muted);">@${SecurityUtil.escapeHtml(r.username)} • ${r.created_at ? new Date(r.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}</div>
+                        </td>
+                        <td style="font-size: 12.5px;">${SecurityUtil.escapeHtml(r.email || '—')}</td>
+                        <td>
+                          <span class="badge ${isGoogle ? 'badge-info' : 'badge-secondary'}" style="font-size: 11px;">
+                            ${isGoogle ? '🔵 Google Mail' : '🔐 Password'}
+                          </span>
+                        </td>
+                        <td>
+                          <select class="form-select form-select-sm dash-reg-role-select" data-reg-id="${SecurityUtil.escapeHtml(r.id)}" style="min-width: 135px; height: 32px; font-size: 12px;">
+                            <option value="CASHIER" ${roleSel === 'CASHIER' ? 'selected' : ''}>Cashier</option>
+                            <option value="INVENTORY_STAFF" ${roleSel === 'INVENTORY_STAFF' ? 'selected' : ''}>Inventory Staff</option>
+                            <option value="ACCOUNTANT" ${roleSel === 'ACCOUNTANT' ? 'selected' : ''}>Accountant</option>
+                            <option value="MANAGER" ${roleSel === 'MANAGER' ? 'selected' : ''}>Manager</option>
+                            <option value="ADMIN" ${roleSel === 'ADMIN' ? 'selected' : ''}>Admin</option>
+                          </select>
+                        </td>
+                        <td style="text-align: right; white-space: nowrap;">
+                          <button type="button" class="btn btn-sm btn-primary btn-dash-approve-reg" data-reg-id="${SecurityUtil.escapeHtml(r.id)}" style="background: #16a34a; border-color: #16a34a; margin-right: 6px;">
+                            ✅ ${isKh ? 'អនុម័ត' : 'Approve'}
+                          </button>
+                          <button type="button" class="btn btn-sm btn-outline btn-dash-reject-reg" data-reg-id="${SecurityUtil.escapeHtml(r.id)}" style="color: #dc2626; border-color: #fca5a5;">
+                            ✕ ${isKh ? 'បដិសេធ' : 'Reject'}
+                          </button>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+
+          ${recentReviewed.length > 0 ? `
+            <details style="margin-top: 10px; font-size: 12px; color: var(--text-muted);">
+              <summary style="cursor: pointer; font-weight: 600;">${isKh ? `ប្រវត្តិអនុម័ត/បដិសេធថ្មីៗ (${recentReviewed.length})` : `Recent approval history (${recentReviewed.length})`}</summary>
+              <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 4px;">
+                ${recentReviewed.map(r => `
+                  <div style="display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; background: var(--bg-body); border-radius: 6px;">
+                    <span><b>${SecurityUtil.escapeHtml(r.name)}</b> (@${SecurityUtil.escapeHtml(r.username)}) — ${SecurityUtil.escapeHtml(r.email || '')}</span>
+                    <span class="badge ${r.status === 'APPROVED' ? 'badge-success' : 'badge-danger'}" style="font-size: 10.5px;">${SecurityUtil.escapeHtml(r.status)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </details>
+          ` : ''}
+        </div>
+      `;
+
+      const btnRefresh = host.querySelector('#btn-dash-refresh-approvals');
+      if (btnRefresh) {
+        btnRefresh.onclick = () => this.loadPendingRegistrationsPanel();
+      }
+
+      host.querySelectorAll('.btn-dash-approve-reg').forEach(btn => {
+        btn.onclick = async () => {
+          const regId = btn.getAttribute('data-reg-id');
+          const roleEl = host.querySelector(`.dash-reg-role-select[data-reg-id="${regId}"]`);
+          const chosenRole = roleEl ? roleEl.value : 'CASHIER';
+          btn.disabled = true;
+
+          if (serverBacked && _SEC && _SEC.ServerAuthClient) {
+            const res = await _SEC.ServerAuthClient.approveRegistration(regId, chosenRole);
+            if (!res.ok) {
+              btn.disabled = false;
+              if (app && app.showToast) app.showToast(`❌ ${res.error || 'Approval failed'}`, 'error');
+              return;
+            }
+            if (res.user && store && Array.isArray(store.users)) {
+              const exIdx = store.users.findIndex(u => u.id === res.user.id || u.username === res.user.username);
+              if (exIdx === -1) store.users.push({ ...res.user });
+              else store.users[exIdx] = { ...store.users[exIdx], ...res.user };
+            }
+            if (app && app.showToast) {
+              app.showToast(
+                isKh ? `✅ បានអនុម័តគណនី @${res.user ? res.user.username : ''} (${chosenRole}) រួចរាល់!` : `✅ Approved @${res.user ? res.user.username : ''} as ${chosenRole}!`,
+                'success'
+              );
+            }
+            this.loadPendingRegistrationsPanel();
+            return;
+          }
+
+          // Local fallback approval (localhost offline staging)
+          try {
+            const localRegs = JSON.parse(localStorage.getItem('printpro_pending_registrations') || '[]');
+            const idx = localRegs.findIndex(r => r && r.id === regId);
+            if (idx !== -1 && localRegs[idx].status === 'PENDING') {
+              const r = localRegs[idx];
+              const newUser = {
+                id: 'usr_' + Date.now().toString(36),
+                username: r.username,
+                name: r.name,
+                email: r.email || '',
+                role: chosenRole,
+                pin_hash: r.pin_hash || null,
+                auth_provider: r.auth_provider || 'password',
+                active: true,
+                created_at: new Date().toISOString()
+              };
+              store.users.push(newUser);
+              repo.saveUsers(store.users);
+              localRegs[idx] = { ...r, pin_hash: null, status: 'APPROVED', reviewed_at: new Date().toISOString() };
+              localStorage.setItem('printpro_pending_registrations', JSON.stringify(localRegs));
+              if (app && app.showToast) app.showToast(`✅ Approved @${r.username} as ${chosenRole}!`, 'success');
+            }
+          } catch (_) {}
+          this.loadPendingRegistrationsPanel();
+        };
+      });
+
+      host.querySelectorAll('.btn-dash-reject-reg').forEach(btn => {
+        btn.onclick = async () => {
+          const regId = btn.getAttribute('data-reg-id');
+          const confirmed = (typeof UIModal !== 'undefined' && UIModal.confirm)
+            ? await UIModal.confirm(
+                isKh ? 'បដិសេធសំណើចុះឈ្មោះ?' : 'Reject Registration Request?',
+                isKh ? 'តើអ្នកប្រាកដជាចង់បដិសេធសំណើគណនីនេះមែនទេ?' : 'Are you sure you want to reject this account registration?'
+              )
+            : true;
+          if (!confirmed) return;
+
+          btn.disabled = true;
+          if (serverBacked && _SEC && _SEC.ServerAuthClient) {
+            const res = await _SEC.ServerAuthClient.rejectRegistration(regId, 'Declined by Super Admin');
+            if (!res.ok) {
+              btn.disabled = false;
+              if (app && app.showToast) app.showToast(`❌ ${res.error || 'Reject failed'}`, 'error');
+              return;
+            }
+            if (app && app.showToast) {
+              app.showToast(isKh ? 'បានបដិសេធសំណើចុះឈ្មោះរួចរាល់។' : 'Registration request rejected.', 'info');
+            }
+            this.loadPendingRegistrationsPanel();
+            return;
+          }
+
+          try {
+            const localRegs = JSON.parse(localStorage.getItem('printpro_pending_registrations') || '[]');
+            const idx = localRegs.findIndex(r => r && r.id === regId);
+            if (idx !== -1) {
+              localRegs[idx] = { ...localRegs[idx], pin_hash: null, status: 'REJECTED', reviewed_at: new Date().toISOString() };
+              localStorage.setItem('printpro_pending_registrations', JSON.stringify(localRegs));
+            }
+          } catch (_) {}
+          this.loadPendingRegistrationsPanel();
+        };
+      });
     }
   }
 
@@ -22548,6 +23022,8 @@
       setTxt('btn-forgot-pin', 'ភ្លេចពាក្យសម្ងាត់?', 'Forgot Password?');
       setTxt('login-submit-label', 'ចូលប្រព័ន្ធ', 'Sign In');
       setTxt('login-divider-or', 'ឬ', 'or');
+      setTxt('login-google-btn-label', 'ចូល / ចុះឈ្មោះជាមួយ Google Mail', 'Continue with Google Mail');
+      setTxt('login-register-btn-label', 'ចុះឈ្មោះគណនីថ្មី (Register)', 'Register New Account');
       setTxt('login-pin-btn-label', 'ចូលដោយប្រើកូដ PIN', 'Sign in with PIN');
       setTxt('login-demo-btn-label', 'បើកមុខងារសាកល្បង (ទិន្នន័យក្លែងក្លាយប៉ុណ្ណោះ)', 'Open Demo Mode (Fake Data Only)');
       setTxt('login-copyright-text', '© 2026 Cambodia Print & Frame Pro. រក្សាសិទ្ធិគ្រប់យ៉ាង។', '© 2026 Cambodia Print & Frame Pro. All rights reserved.');
@@ -22814,6 +23290,26 @@
             if (idx === -1) store.users.push({ ...srvRes.user });
             else store.users[idx] = { ...store.users[idx], ...srvRes.user };
           } else {
+            if (srvRes.code === 'ACCOUNT_PENDING_APPROVAL' || srvRes.code === 'ACCOUNT_REJECTED' || srvRes.code === 'GOOGLE_ACCOUNT_ONLY') {
+              if (errorAlert) {
+                if (srvRes.code === 'ACCOUNT_PENDING_APPROVAL') {
+                  errorAlert.textContent = isKh
+                    ? '⏳ គណនីរបស់អ្នកកំពុងរង់ចាំការអនុម័តពី Super Admin នៅលើ Dashboard!'
+                    : '⏳ Your account is pending Super Admin approval on the Dashboard.';
+                } else if (srvRes.code === 'ACCOUNT_REJECTED') {
+                  errorAlert.textContent = isKh
+                    ? '❌ សំណើចុះឈ្មោះគណនីរបស់អ្នកត្រូវបានបដិសេធដោយ Super Admin។'
+                    : '❌ Your registration request was not approved by Super Admin.';
+                } else {
+                  errorAlert.textContent = isKh
+                    ? '🔵 គណនីនេះប្រើ Google Mail — សូមចុច "ចូល / ចុះឈ្មោះជាមួយ Google Mail"។'
+                    : '🔵 This account uses Google Sign-In. Please click "Continue with Google Mail".';
+                }
+                errorAlert.style.display = 'block';
+              }
+              triggerErrorShake();
+              return;
+            }
             const maxAtt = srvRes.maxAttempts || BruteForceDefender.MAX_FAILED_ATTEMPTS;
             const usedAtt = Number.isFinite(srvRes.attemptsUsed) ? srvRes.attemptsUsed : 1;
             const remAtt = Number.isFinite(srvRes.remainingAttempts) ? srvRes.remainingAttempts : Math.max(0, maxAtt - usedAtt);
@@ -23473,6 +23969,118 @@
           loginOverlay.style.display = 'none';
         }
         app.startSession(demoUser);
+      };
+    }
+
+    // Direct Google Mail Sign-In / Registration & Register New Account modal
+    let _googleOAuthReadyFlag = false;
+    if (_SEC && _SEC.ServerAuthClient) {
+      _SEC.ServerAuthClient.getStatus().then((st) => {
+        _googleOAuthReadyFlag = Boolean(st && st.googleOAuthReady);
+      }).catch(() => {});
+    }
+
+    // Handle Google OAuth redirect feedback (?google_auth=...)
+    try {
+      const qsParams = new URLSearchParams(window.location.search || '');
+      const gStatus = qsParams.get('google_auth');
+      const gEmail = qsParams.get('email') || '';
+      const gBanner = document.getElementById('login-google-status-banner');
+      if (gStatus && gBanner) {
+        const isKhG = i18n.getLanguage() === 'kh';
+        const showBanner = (text, tone) => {
+          const styles = tone === 'success'
+            ? 'background:#ecfdf5;border:1.5px solid #86efac;color:#166534;'
+            : tone === 'warn'
+              ? 'background:#fffbeb;border:1.5px solid #fcd34d;color:#92400e;'
+              : 'background:#fef2f2;border:1.5px solid #fca5a5;color:#991b1b;';
+          gBanner.style.cssText = `display:block;margin-bottom:12px;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:600;line-height:1.45;${styles}`;
+          gBanner.textContent = text;
+        };
+        if (gStatus === 'submitted') {
+          showBanner(isKhG
+            ? `✅ បានចុះឈ្មោះគណនី Google (${gEmail}) រួចរាល់! សូមរង់ចាំ Super Admin អនុម័តនៅលើ Dashboard មុនពេលចូលប្រព័ន្ធ។`
+            : `✅ Google registration submitted (${gEmail})! Please wait for Super Admin approval on the Dashboard before signing in.`, 'success');
+        } else if (gStatus === 'pending') {
+          showBanner(isKhG
+            ? `⏳ គណនី Google (${gEmail}) កំពុងរង់ចាំការអនុម័តពី Super Admin នៅលើ Dashboard។`
+            : `⏳ Your Google account (${gEmail}) is still pending Super Admin approval on the Dashboard.`, 'warn');
+        } else if (gStatus === 'rejected') {
+          showBanner(isKhG
+            ? `❌ សំណើចុះឈ្មោះគណនី Google (${gEmail}) ត្រូវបានបដិសេធដោយ Super Admin។`
+            : `❌ Google account registration (${gEmail}) was declined by Super Admin.`, 'error');
+        } else if (gStatus === 'not_configured') {
+          showBanner(isKhG
+            ? '⚠️ Google Mail Sign-In មិនទាន់បានកំណត់នៅលើ Netlify ទេ! សូមបន្ថែម GOOGLE_CLIENT_ID និង GOOGLE_CLIENT_SECRET នៅក្នុង Netlify Environment Variables ហើយ Deploy ឡើងវិញ។'
+            : '⚠️ Google Mail Sign-In is not configured on Netlify yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Netlify Environment Variables and redeploy.', 'warn');
+        } else if (gStatus === 'cancelled') {
+          showBanner(isKhG ? 'បានបោះបង់ការចូលដោយ Google Mail។' : 'Google sign-in was cancelled.', 'warn');
+        } else if (gStatus === 'disabled') {
+          showBanner(isKhG ? '❌ គណនីនេះត្រូវបានផ្អាកដំណើរការ។ សូមទាក់ទង Super Admin។' : '❌ This account has been deactivated. Contact Super Admin.', 'error');
+        } else if (gStatus === 'invalid_state' || gStatus === 'email_unverified' || gStatus === 'error') {
+          showBanner(isKhG ? '❌ ការផ្ទៀងផ្ទាត់ Google Mail មិនជោគជ័យទេ។ សូមព្យាយាមម្តងទៀត។' : '❌ Google verification failed. Please try again.', 'error');
+        }
+        try {
+          qsParams.delete('google_auth');
+          qsParams.delete('email');
+          const cleanQs = qsParams.toString();
+          const cleanUrl = window.location.pathname + (cleanQs ? '?' + cleanQs : '') + (window.location.hash || '');
+          window.history.replaceState({}, document.title, cleanUrl);
+        } catch (_) {}
+      }
+    } catch (_) {}
+
+    const btnLoginGoogle = document.getElementById('btn-login-google');
+    if (btnLoginGoogle) {
+      btnLoginGoogle.onclick = () => {
+        const isKhG = i18n.getLanguage() === 'kh';
+        if (_SEC && _SEC.ServerAuthClient) {
+          if (!_SEC.ServerAuthClient.isServerAuthActive() && !_googleOAuthReadyFlag) {
+            const gBanner = document.getElementById('login-google-status-banner');
+            if (gBanner) {
+              gBanner.style.cssText = 'display:block;margin-bottom:12px;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:600;line-height:1.45;background:#fffbeb;border:1.5px solid #fcd34d;color:#92400e;';
+              gBanner.textContent = isKhG
+                ? '⚠️ ការចូលដោយ Google Mail ដំណើរការលើ Netlify ដែលបានកំណត់ GOOGLE_CLIENT_ID និង GOOGLE_CLIENT_SECRET។'
+                : '⚠️ Google Mail Sign-In requires Netlify Server Auth with GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET configured.';
+            }
+            return;
+          }
+          _SEC.ServerAuthClient.startGoogleAuth();
+        }
+      };
+    }
+
+    const btnOpenRegister = document.getElementById('btn-open-register');
+    if (btnOpenRegister) {
+      btnOpenRegister.onclick = () => {
+        if (_SEC && _SEC.ServerAuthClient && typeof _SEC.ServerAuthClient.showRegisterModal === 'function') {
+          _SEC.ServerAuthClient.showRegisterModal({
+            isKh: i18n.getLanguage() === 'kh',
+            googleOAuthReady: _googleOAuthReadyFlag,
+            onLocalFallback: async ({ name, username, email, password, requested_role }) => {
+              const localRegs = JSON.parse(localStorage.getItem('printpro_pending_registrations') || '[]');
+              if (store.users.some(u => u.username && u.username.toLowerCase() === username) ||
+                  localRegs.some(r => r.status === 'PENDING' && r.username === username)) {
+                return { ok: false, error: 'Username already exists or is pending approval.' };
+              }
+              const pinHash = await SecurityUtil.hashPin(password);
+              const reg = {
+                id: 'reg_' + Date.now().toString(36),
+                username,
+                name,
+                email,
+                requested_role,
+                auth_provider: 'password',
+                pin_hash: pinHash,
+                status: 'PENDING',
+                created_at: new Date().toISOString()
+              };
+              localRegs.push(reg);
+              localStorage.setItem('printpro_pending_registrations', JSON.stringify(localRegs));
+              return { ok: true, registration: reg };
+            }
+          });
+        }
       };
     }
 
