@@ -14,17 +14,22 @@ export async function handler(event) {
 
   try {
     const body = core.parseJsonBody(event);
-    const username = String(body.username || '').trim().toLowerCase();
-    const password = String(body.password || '');
-    if (!username || !password) {
+    const identifier = String(body.username || body.identifier || '').trim().toLowerCase();
+    const rawPassword = String(body.password || '');
+    const trimmedPassword = rawPassword.trim();
+    if (!identifier || !trimmedPassword) {
       return core.jsonResponse(400, { ok: false, error: 'Username and password are required.' });
     }
 
     const users = await core.loadUsers();
-    const user = users.find(u => u && String(u.username || '').toLowerCase() === username);
+    const user = users.find(u => u && (
+      String(u.username || '').trim().toLowerCase() === identifier ||
+      (u.email && String(u.email).trim().toLowerCase() === identifier)
+    ));
     const userPolicy = core.sanitizeAttemptPolicy(user || {});
 
-    const scope = `login:${username}`;
+    const canonicalKey = user ? String(user.username || identifier).trim().toLowerCase() : identifier;
+    const scope = `login:${canonicalKey}`;
     const lock = await core.checkLockout(scope, userPolicy);
     if (lock.locked) {
       return core.jsonResponse(
@@ -43,7 +48,9 @@ export async function handler(event) {
     }
 
     const hashToCheck = (user && user.password_hash) ? user.password_hash : core.DUMMY_HASH;
-    const valid = core.verifyPassword(password, hashToCheck) && Boolean(user && user.active !== false);
+    const passwordMatches = core.verifyPassword(rawPassword, hashToCheck) ||
+      (trimmedPassword !== rawPassword && core.verifyPassword(trimmedPassword, hashToCheck));
+    const valid = passwordMatches && Boolean(user && user.active !== false);
 
     if (!valid) {
       const fail = await core.recordFailure(scope, userPolicy);

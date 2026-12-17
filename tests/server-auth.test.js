@@ -518,6 +518,89 @@ async function run() {
     }
   });
 
+  await test('12. Email login + Owner Super Admin Recovery via POS_RECOVERY_CODE resets username/password & clears lockouts', async () => {
+    // 1. Login using recovery email address works cleanly
+    const emailLogin = await authLogin.handler(makeEvent('POST', {
+      username: 'cashier.sokha@example.com',
+      password: 'CashierReset#2028'
+    }));
+    assert.strictEqual(emailLogin.statusCode, 200, 'Login by recovery email must succeed');
+
+    // 2. Without POS_RECOVERY_CODE, recovery mode is disabled (403) and status.recoveryReady === false
+    delete process.env.POS_RECOVERY_CODE;
+    const stOff = JSON.parse((await authStatus.handler(makeEvent('GET'))).body);
+    assert.strictEqual(stOff.recoveryReady, false);
+    const disabledRes = await authSetup.handler(makeEvent('POST', {
+      mode: 'recover',
+      recoveryCode: 'ANY-CODE-123456',
+      username: 'superadmin',
+      password: 'NewOwnerStrong#2030'
+    }));
+    assert.strictEqual(disabledRes.statusCode, 403);
+
+    // 3. Configure POS_RECOVERY_CODE -> status.recoveryReady === true
+    process.env.POS_RECOVERY_CODE = 'REC-TEST-OWNER-CODE-2026';
+    try {
+      const stOn = JSON.parse((await authStatus.handler(makeEvent('GET'))).body);
+      assert.strictEqual(stOn.recoveryReady, true);
+
+      // Wrong recovery code -> 403
+      const badCode = await authSetup.handler(makeEvent('POST', {
+        mode: 'recover',
+        recoveryCode: 'WRONG-CODE-999999',
+        username: 'superadmin',
+        password: 'NewOwnerStrong#2030'
+      }));
+      assert.strictEqual(badCode.statusCode, 403);
+
+      // Weak password -> 400
+      const weakPw = await authSetup.handler(makeEvent('POST', {
+        mode: 'recover',
+        recoveryCode: 'REC-TEST-OWNER-CODE-2026',
+        username: 'superadmin',
+        password: '1234'
+      }));
+      assert.strictEqual(weakPw.statusCode, 400);
+
+      // Lock out old owner_pos first, then recover into username "superadmin"
+      for (let i = 0; i < 5; i++) {
+        await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'BadPassword#999' }));
+      }
+      const lockedAttempt = await authLogin.handler(makeEvent('POST', { username: 'owner_pos', password: 'OwnerTelegramReset#2029' }));
+      assert.strictEqual(lockedAttempt.statusCode, 429);
+
+      const recOk = await authSetup.handler(makeEvent('POST', {
+        mode: 'recover',
+        recoveryCode: 'REC-TEST-OWNER-CODE-2026',
+        username: 'superadmin',
+        name: 'Shop Owner',
+        email: 'owner@cambodiaprint.kh',
+        password: 'SuperAdminRecovered#2030'
+      }));
+      assert.strictEqual(recOk.statusCode, 200);
+      const recBody = JSON.parse(recOk.body);
+      assert.strictEqual(recBody.ok, true);
+      assert.strictEqual(recBody.user.username, 'superadmin');
+      assert.strictEqual(recBody.user.role, 'SUPER_ADMIN');
+      const recCookie = extractCookiePair(recOk.headers['Set-Cookie']);
+      assert.ok(recCookie.startsWith('pos_session='), 'Recovery must issue signed HttpOnly session cookie');
+
+      // Verify recovered cookie authenticates immediately
+      const stAfter = JSON.parse((await authStatus.handler(makeEvent('GET', null, { cookie: recCookie }))).body);
+      assert.strictEqual(stAfter.authenticated, true);
+      assert.strictEqual(stAfter.user.username, 'superadmin');
+
+      // Verify fresh login as "superadmin" with new password works immediately (unlocked)
+      const freshLogin = await authLogin.handler(makeEvent('POST', {
+        username: 'superadmin',
+        password: 'SuperAdminRecovered#2030'
+      }));
+      assert.strictEqual(freshLogin.statusCode, 200);
+    } finally {
+      delete process.env.POS_RECOVERY_CODE;
+    }
+  });
+
   // Clean up temporary test store & restore env
   try { if (fs.existsSync(TMP_STORE)) fs.unlinkSync(TMP_STORE); } catch (_) {}
   Object.assign(process.env, ORIG_ENV);

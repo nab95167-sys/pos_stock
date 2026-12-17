@@ -53,6 +53,12 @@ function getSetupCode() {
   return code;
 }
 
+function getRecoveryCode() {
+  const code = String(process.env.POS_RECOVERY_CODE || '').trim();
+  if (code.length < 12) return null;
+  return code;
+}
+
 function getSessionTtlSeconds() {
   const raw = parseInt(process.env.POS_SESSION_TTL_SECONDS || String(DEFAULT_TTL_SECONDS), 10);
   if (!Number.isFinite(raw)) return DEFAULT_TTL_SECONDS;
@@ -605,6 +611,7 @@ module.exports = {
   constantTimeEquals,
   getSessionSecret,
   getSetupCode,
+  getRecoveryCode,
   getSessionTtlSeconds,
   securityHeaders,
   jsonResponse,

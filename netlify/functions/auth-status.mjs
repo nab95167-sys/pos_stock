@@ -8,12 +8,14 @@ export async function handler(event) {
 
   const configured = Boolean(core.getSessionSecret());
   const setupCodeReady = Boolean(core.getSetupCode());
+  const recoveryReady = Boolean(core.getRecoveryCode());
   if (!configured) {
     return core.jsonResponse(200, {
       ok: true,
       serverAuth: true,
       configured: false,
       setupCodeReady,
+      recoveryReady,
       initialized: false,
       authenticated: false,
       user: null,
@@ -32,6 +34,7 @@ export async function handler(event) {
       serverAuth: true,
       configured: true,
       setupCodeReady,
+      recoveryReady,
       initialized,
       authenticated: Boolean(activeUser),
       user: activeUser
