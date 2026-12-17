@@ -790,29 +790,46 @@ async function dispatchGasEmail(env, { toEmail, subject, text, html, accountLabe
   }
 }
 
+function isCustomPublicDomain(originUrl) {
+  try {
+    const host = new URL(String(originUrl || '')).hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1') return false;
+    if (host.endsWith('.workers.dev') || host.endsWith('.pages.dev') || host.endsWith('.netlify.app')) return false;
+    return host.includes('.');
+  } catch (_) {
+    return false;
+  }
+}
+
 function buildOtpEmailHtml({ accountLabel, role, otpCode, otpInputUrl }) {
   const safeAccount = String(accountLabel || '').replace(/[<>&"]/g, '');
   const safeRole = String(role || '').replace(/[<>&"]/g, '');
-  const safeUrl = String(otpInputUrl || '').replace(/[<>&"]/g, '');
-  return `
-    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background: #f8fafc; border-radius: 14px; border: 1px solid #e2e8f0;">
-      <div style="background: #1d4ed8; color: #ffffff; padding: 18px 22px; border-radius: 10px 10px 0 0;">
-        <h2 style="margin: 0; font-size: 18px;">🔐 Cambodia Print &amp; Frame Pro</h2>
-        <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9;">Password Reset Verification Code / លេខកូដកំណត់ពាក្យសម្ងាត់ឡើងវិញ</p>
-      </div>
-      <div style="background: #ffffff; padding: 22px; border-radius: 0 0 10px 10px; border: 1px solid #e2e8f0; border-top: none;">
-        <p style="margin: 0 0 10px; color: #0f172a; font-size: 14px;"><b>Account / គណនី:</b> ${safeAccount} (${safeRole})</p>
-        <p style="margin: 0 0 16px; color: #475569; font-size: 13.5px;">Use this 6-digit verification code to reset your password (expires in <b>5 minutes</b>):</p>
-        <div style="text-align: center; background: #eff6ff; border: 2px dashed #3b82f6; border-radius: 12px; padding: 16px; margin: 16px 0;">
-          <div style="font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #1e40af; font-family: monospace;">${otpCode}</div>
-        </div>
-        ${safeUrl ? `<p style="margin: 14px 0 0; font-size: 13px; color: #334155;">Enter code at: <a href="${safeUrl}" style="color: #2563eb; font-weight: 700;">${safeUrl}</a></p>` : ''}
-        <p style="margin: 16px 0 0; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 12px;">
-          ⚠️ Never share this OTP code with anyone. If you did not request a password reset, ignore this email.
-        </p>
-      </div>
+  const includeLink = isCustomPublicDomain(otpInputUrl);
+  const safeUrl = includeLink ? String(otpInputUrl || '').replace(/[<>&"]/g, '') : '';
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Verification Code</title></head>
+<body style="margin:0;padding:20px;background-color:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#1e293b;line-height:1.6;">
+  <div style="max-width:500px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:24px;">
+    <p style="margin:0 0 12px;font-size:16px;font-weight:700;color:#0f172a;">Cambodia Print &amp; Frame Pro</p>
+    <p style="margin:0 0 14px;font-size:14px;color:#334155;">Hello ${safeAccount} (${safeRole}),</p>
+    <p style="margin:0 0 14px;font-size:14px;color:#334155;">
+      Here is your 6-digit verification code to reset your password (លេខកូដផ្ទៀងផ្ទាត់ ៦ ខ្ទង់សម្រាប់កំណត់ពាក្យសម្ងាត់ឡើងវិញ):
+    </p>
+    <div style="background:#f1f5f9;border-radius:6px;padding:14px 18px;margin:16px 0;text-align:center;">
+      <span style="font-size:28px;font-weight:700;letter-spacing:6px;color:#0f172a;font-family:'Courier New',Courier,monospace;">${otpCode}</span>
     </div>
-  `.trim();
+    <p style="margin:0 0 12px;font-size:13px;color:#475569;">
+      Return to the Cambodia Print &amp; Frame Pro sign-in page and enter this code. It expires in 5 minutes (ផុតកំណត់ក្នុងរយៈពេល ៥ នាទី).
+    </p>
+    ${safeUrl ? `<p style="margin:0 0 12px;font-size:13px;color:#475569;">Sign-in page: <a href="${safeUrl}" style="color:#1d4ed8;">${safeUrl}</a></p>` : ''}
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:18px 0;">
+    <p style="margin:0;font-size:12px;color:#64748b;">
+      If you did not request this code, you can safely ignore this email. Do not share this code with anyone.
+    </p>
+  </div>
+</body>
+</html>`.trim();
 }
 
 // ============================================================================
@@ -1504,15 +1521,17 @@ async function handleAuthReset(request, env) {
     const reqUrl = new URL(request.url);
     const otpInputUrl = `${reqUrl.origin}/#input-otp`;
     const accountLabel = `${user.name} (@${user.username})`;
-    const subject = `🔐 [Cambodia Print & Frame Pro] Password Reset Code: ${otpCode}`;
+    const subject = 'Verification code for Cambodia Print & Frame Pro';
     const plainText = [
-      `Cambodia Print & Frame Pro — Password Recovery`,
+      `Hello ${accountLabel} (${user.role}),`,
       ``,
-      `Account: ${accountLabel} (${user.role})`,
-      `Your 6-Digit Verification Code (OTP): ${otpCode}`,
-      `Enter OTP here: ${otpInputUrl}`,
+      `Your 6-digit verification code for Cambodia Print & Frame Pro: ${otpCode}`,
       ``,
-      `This code expires in 5 minutes (maximum 5 attempts).`
+      `Return to the Cambodia Print & Frame Pro sign-in page and enter this code.`,
+      ...(isCustomPublicDomain(otpInputUrl) ? [`Sign-in page: ${otpInputUrl}`] : []),
+      `This code expires in 5 minutes (maximum 5 attempts).`,
+      ``,
+      `If you did not request this code, you can safely ignore this email.`
     ].join('\n');
     const emailHtml = buildOtpEmailHtml({ accountLabel, role: user.role, otpCode, otpInputUrl });
     const tgHtml = [
