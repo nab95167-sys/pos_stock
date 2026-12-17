@@ -10,6 +10,12 @@ export async function handler(event) {
   const setupCodeReady = Boolean(core.getSetupCode());
   const recoveryReady = Boolean(core.getRecoveryCode());
   const googleOAuthReady = Boolean(core.getGoogleOAuthConfig());
+  const emailOtpReady = Boolean(
+    process.env.RESEND_API_KEY ||
+    (process.env.BREVO_API_KEY && process.env.BREVO_SENDER_EMAIL) ||
+    (process.env.GOOGLE_APPS_SCRIPT_URL && (process.env.GOOGLE_APPS_SCRIPT_TOKEN || process.env.POS_SYNC_TOKEN))
+  );
+  const telegramOtpReady = Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID);
   if (!configured) {
     return core.jsonResponse(200, {
       ok: true,
@@ -18,6 +24,8 @@ export async function handler(event) {
       setupCodeReady,
       recoveryReady,
       googleOAuthReady,
+      emailOtpReady,
+      telegramOtpReady,
       initialized: false,
       authenticated: false,
       user: null,
@@ -43,6 +51,8 @@ export async function handler(event) {
       setupCodeReady,
       recoveryReady,
       googleOAuthReady,
+      emailOtpReady,
+      telegramOtpReady,
       initialized,
       authenticated: Boolean(activeUser),
       user: activeUser,

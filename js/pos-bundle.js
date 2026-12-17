@@ -2981,11 +2981,11 @@
       }
     }
 
-    static async requestPasswordReset(identifier) {
+    static async requestPasswordReset(identifier, channel = 'auto') {
       try {
         const res = await this._fetchJson('/api/auth/reset', {
           method: 'POST',
-          body: JSON.stringify({ step: 'request', identifier })
+          body: JSON.stringify({ step: 'request', identifier, channel })
         });
         if (res.status === 404 && (!res.data || !res.data.code)) {
           return { serverUnavailable: true };
@@ -4404,6 +4404,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
 
 
 
@@ -24314,12 +24315,19 @@
           btnWizardSendCode.innerHTML = '<span>⏳ ' + (isKh ? 'កំពុងផ្ញើកូដ...' : 'Sending...') + '</span>';
         }
         try {
-          const srvRes = await _SEC.ServerAuthClient.requestPasswordReset(inputVal);
+          const channelSelect = document.getElementById('wizard-otp-channel');
+          const chosenChannel = channelSelect ? channelSelect.value : 'auto';
+          const srvRes = await _SEC.ServerAuthClient.requestPasswordReset(inputVal, chosenChannel);
           if (srvRes && !srvRes.serverUnavailable) {
             if (!srvRes.ok) {
-              const errText = (srvRes.code === 'DELIVERY_NOT_CONFIGURED' && isKh)
-                ? '⚠️ មិនទាន់បានកំណត់ Telegram Bot នៅលើ Netlify Server ទេ! សូមបន្ថែម TELEGRAM_BOT_TOKEN និង TELEGRAM_CHAT_ID នៅក្នុង Netlify Environment Variables ហើយ Deploy ម្តងទៀត។'
-                : (srvRes.error || (isKh ? 'មិនអាចផ្ញើលេខកូដ OTP បានទេ!' : 'Unable to send OTP code.'));
+              let errText = srvRes.error || (isKh ? 'មិនអាចផ្ញើលេខកូដ OTP បានទេ!' : 'Unable to send OTP code.');
+              if (srvRes.code === 'EMAIL_NOT_CONFIGURED' && isKh) {
+                errText = '⚠️ មិនទាន់បានកំណត់សេវាផ្ញើអ៊ីមែល OTP នៅលើ Netlify ទេ! សូមបន្ថែម GOOGLE_APPS_SCRIPT_URL + GOOGLE_APPS_SCRIPT_TOKEN (Gmail ឥតគិតថ្លៃ) ឬ RESEND_API_KEY នៅក្នុង Netlify Environment Variables។';
+              } else if (srvRes.code === 'NO_RECOVERY_EMAIL' && isKh) {
+                errText = '⚠️ គណនីនេះមិនទាន់មានអ៊ីមែល Recovery ទេ! សូមបន្ថែមអ៊ីមែលក្នុង Settings -> គ្រប់គ្រងបុគ្គលិក ឬជ្រើសរើស Telegram OTP។';
+              } else if (srvRes.code === 'DELIVERY_NOT_CONFIGURED' && isKh) {
+                errText = '⚠️ មិនទាន់បានកំណត់ Email ឬ Telegram OTP នៅលើ Netlify Server ទេ!';
+              }
               showWizardError(1, errText);
               return;
             }
@@ -24328,6 +24336,7 @@
             _wizardState = {
               serverMode: true,
               identifier: inputVal,
+              requestedChannel: chosenChannel,
               channels: deliveredChannels,
               user: srvRes.user || { id: 'srv', username: inputVal, name: inputVal, role: 'STAFF' },
               email: displayTarget,
@@ -24344,8 +24353,8 @@
             const otpUrlDisplay = document.getElementById('wizard-otp-url-display');
             if (otpUrlDisplay) otpUrlDisplay.value = inputOtpUrl;
             const channelText = deliveredChannels.length
-              ? deliveredChannels.map(ch => ch === 'google_sheets_email' ? 'Google Sheets Email' : 'Telegram').join(' + ')
-              : 'Telegram';
+              ? deliveredChannels.map(ch => (ch === 'google_sheets_email' || ch === 'email') ? 'Email' : 'Telegram').join(' + ')
+              : 'Email';
             if (typeof app !== 'undefined' && app.showToast) {
               app.showToast(
                 isKh ? `✅ បានផ្ញើកូដ OTP តាម ${channelText} រួចរាល់!` : `✅ Reset OTP sent via ${channelText}!`,
@@ -24621,7 +24630,10 @@
           btnWizardResend.disabled = true;
           btnWizardResend.textContent = 'Sending...';
           try {
-            const res = await _SEC.ServerAuthClient.requestPasswordReset(_wizardState.identifier || _wizardState.user.username);
+            const res = await _SEC.ServerAuthClient.requestPasswordReset(
+              _wizardState.identifier || _wizardState.user.username,
+              _wizardState.requestedChannel || 'auto'
+            );
             if (!res.ok) {
               showWizardError(3, res.error || 'Failed to resend code.');
               btnWizardResend.disabled = false;
@@ -24638,7 +24650,10 @@
             clearOtpBoxes();
             if (typeof app !== 'undefined' && app.showToast) {
               const isKhResend = i18n.getLanguage() === 'kh';
-              app.showToast(isKhResend ? '✅ បានផ្ញើលេខកូដ OTP ថ្មីទៅ Telegram រួចរាល់!' : '✅ New OTP code sent to Telegram!', 'success');
+              const chResend = (Array.isArray(res.channels) && res.channels.length)
+                ? res.channels.map(c => (c === 'email' || c === 'google_sheets_email') ? 'Email' : 'Telegram').join(' + ')
+                : 'Email / Telegram';
+              app.showToast(isKhResend ? `✅ បានផ្ញើលេខកូដ OTP ថ្មីតាម ${chResend} រួចរាល់!` : `✅ New OTP code sent via ${chResend}!`, 'success');
             }
             if (otpDigitInputs[0]) otpDigitInputs[0].focus();
             startWizardCountdown();

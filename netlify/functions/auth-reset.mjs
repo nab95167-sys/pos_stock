@@ -10,14 +10,14 @@ export function __setTestDispatcher(fn) {
   _testDispatchOverride = typeof fn === 'function' ? fn : null;
 }
 
-async function dispatchGasEmail({ toEmail, subject, text, accountLabel }) {
+async function dispatchGasEmail({ toEmail, subject, text, html, accountLabel }) {
   const gasUrl = String(process.env.GOOGLE_APPS_SCRIPT_URL || '').trim();
   const gasToken = String(process.env.GOOGLE_APPS_SCRIPT_TOKEN || process.env.POS_SYNC_TOKEN || '').trim();
   if (!gasUrl || !gasToken || !toEmail) {
     return { attempted: false, ok: false };
   }
   if (_testDispatchOverride) {
-    return _testDispatchOverride('gas_email', { toEmail, subject, text, accountLabel });
+    return _testDispatchOverride('gas_email', { toEmail, subject, text, html, accountLabel });
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
@@ -33,6 +33,7 @@ async function dispatchGasEmail({ toEmail, subject, text, accountLabel }) {
           to: toEmail,
           subject,
           text,
+          htmlBody: html || '',
           account: accountLabel
         }
       })
@@ -40,17 +41,124 @@ async function dispatchGasEmail({ toEmail, subject, text, accountLabel }) {
     const raw = await resp.text();
     let parsed = null;
     try { parsed = JSON.parse(raw); } catch (_) {}
+    const detail = (!resp.ok || !parsed || !(parsed.ok || parsed.success))
+      ? String((parsed && parsed.message) || `HTTP ${resp.status}`).slice(0, 160)
+      : '';
     return {
       attempted: true,
       ok: Boolean(resp.ok && parsed && (parsed.ok || parsed.success)),
-      channel: 'google_apps_script_mail'
+      channel: 'google_sheets_email',
+      detail
     };
   } catch (err) {
     console.error('[auth-reset:gas]', err && err.name, err && err.message);
-    return { attempted: true, ok: false, channel: 'google_apps_script_mail' };
+    return { attempted: true, ok: false, channel: 'google_sheets_email', detail: err && err.message ? String(err.message).slice(0, 120) : 'Network error' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function dispatchResendEmail({ toEmail, subject, text, html }) {
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const fromEmail = String(process.env.RESEND_FROM_EMAIL || 'Cambodia Print POS <onboarding@resend.dev>').trim();
+  if (!apiKey || !toEmail) {
+    return { attempted: false, ok: false };
+  }
+  if (_testDispatchOverride) {
+    return _testDispatchOverride('resend_email', { toEmail, fromEmail, subject, text, html });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        subject,
+        text,
+        html
+      })
+    });
+    const data = await resp.json().catch(() => ({}));
+    const detail = (!resp.ok || !data || !data.id)
+      ? String((data && (data.message || data.name)) || `HTTP ${resp.status}`).slice(0, 160)
+      : '';
+    return { attempted: true, ok: Boolean(resp.ok && data && data.id), channel: 'email', detail };
+  } catch (err) {
+    console.error('[auth-reset:resend]', err && err.name, err && err.message);
+    return { attempted: true, ok: false, channel: 'email', detail: err && err.message ? String(err.message).slice(0, 120) : 'Network error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchBrevoEmail({ toEmail, subject, text, html }) {
+  const apiKey = String(process.env.BREVO_API_KEY || '').trim();
+  const senderEmail = String(process.env.BREVO_SENDER_EMAIL || '').trim();
+  if (!apiKey || !senderEmail || !toEmail) {
+    return { attempted: false, ok: false };
+  }
+  if (_testDispatchOverride) {
+    return _testDispatchOverride('brevo_email', { toEmail, senderEmail, subject, text, html });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': apiKey
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        sender: { name: 'Cambodia Print & Frame Pro', email: senderEmail },
+        to: [{ email: toEmail }],
+        subject,
+        textContent: text,
+        htmlContent: html
+      })
+    });
+    const data = await resp.json().catch(() => ({}));
+    const detail = !resp.ok ? String((data && data.message) || `HTTP ${resp.status}`).slice(0, 160) : '';
+    return { attempted: true, ok: Boolean(resp.ok), channel: 'email', detail };
+  } catch (err) {
+    console.error('[auth-reset:brevo]', err && err.name, err && err.message);
+    return { attempted: true, ok: false, channel: 'email', detail: err && err.message ? String(err.message).slice(0, 120) : 'Network error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildOtpEmailHtml({ accountLabel, role, otpCode, otpInputUrl }) {
+  const safeAccount = String(accountLabel || '').replace(/[<>&"]/g, '');
+  const safeRole = String(role || '').replace(/[<>&"]/g, '');
+  const safeUrl = String(otpInputUrl || '').replace(/[<>&"]/g, '');
+  return `
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background: #f8fafc; border-radius: 14px; border: 1px solid #e2e8f0;">
+      <div style="background: #1d4ed8; color: #ffffff; padding: 18px 22px; border-radius: 10px 10px 0 0;">
+        <h2 style="margin: 0; font-size: 18px;">🔐 Cambodia Print &amp; Frame Pro</h2>
+        <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9;">Password Reset Verification Code / លេខកូដកំណត់ពាក្យសម្ងាត់ឡើងវិញ</p>
+      </div>
+      <div style="background: #ffffff; padding: 22px; border-radius: 0 0 10px 10px; border: 1px solid #e2e8f0; border-top: none;">
+        <p style="margin: 0 0 10px; color: #0f172a; font-size: 14px;"><b>Account / គណនី:</b> ${safeAccount} (${safeRole})</p>
+        <p style="margin: 0 0 16px; color: #475569; font-size: 13.5px;">Use this 6-digit verification code to reset your password (expires in <b>5 minutes</b>):</p>
+        <div style="text-align: center; background: #eff6ff; border: 2px dashed #3b82f6; border-radius: 12px; padding: 16px; margin: 16px 0;">
+          <div style="font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #1e40af; font-family: monospace;">${otpCode}</div>
+        </div>
+        ${safeUrl ? `<p style="margin: 14px 0 0; font-size: 13px; color: #334155;">Enter code at: <a href="${safeUrl}" style="color: #2563eb; font-weight: 700;">${safeUrl}</a></p>` : ''}
+        <p style="margin: 16px 0 0; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 12px;">
+          ⚠️ Never share this OTP code with anyone. If you did not request a password reset, you can safely ignore this email.
+        </p>
+      </div>
+    </div>
+  `.trim();
 }
 
 async function dispatchTelegramOtp({ text }) {
@@ -145,13 +253,35 @@ export async function handler(event) {
         );
       }
 
+      const requestedChannel = String(body.channel || 'auto').trim().toLowerCase();
+      const wantEmail = requestedChannel === 'email' || requestedChannel === 'auto' || requestedChannel === 'both';
+      const wantTelegram = requestedChannel === 'telegram' || requestedChannel === 'auto' || requestedChannel === 'both';
+
       const hasGas = Boolean(process.env.GOOGLE_APPS_SCRIPT_URL && (process.env.GOOGLE_APPS_SCRIPT_TOKEN || process.env.POS_SYNC_TOKEN));
+      const hasResend = Boolean(process.env.RESEND_API_KEY);
+      const hasBrevo = Boolean(process.env.BREVO_API_KEY && process.env.BREVO_SENDER_EMAIL);
+      const hasAnyEmail = hasGas || hasResend || hasBrevo;
       const hasTg = Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID);
-      if (!hasGas && !hasTg) {
+
+      if (requestedChannel === 'email' && !hasAnyEmail) {
+        return core.jsonResponse(503, {
+          ok: false,
+          code: 'EMAIL_NOT_CONFIGURED',
+          error: 'Email OTP delivery is not configured on the server yet. Add GOOGLE_APPS_SCRIPT_URL + GOOGLE_APPS_SCRIPT_TOKEN (free Gmail via Apps Script) or RESEND_API_KEY in Netlify Environment Variables and redeploy.'
+        });
+      }
+      if (requestedChannel === 'telegram' && !hasTg) {
         return core.jsonResponse(503, {
           ok: false,
           code: 'DELIVERY_NOT_CONFIGURED',
-          error: 'Telegram OTP delivery is not configured on the server yet. Please add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Netlify Environment Variables and redeploy.'
+          error: 'Telegram OTP delivery is not configured on the server yet. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Netlify Environment Variables and redeploy.'
+        });
+      }
+      if (!hasAnyEmail && !hasTg) {
+        return core.jsonResponse(503, {
+          ok: false,
+          code: 'DELIVERY_NOT_CONFIGURED',
+          error: 'No OTP delivery channel is configured on the server yet. Add GOOGLE_APPS_SCRIPT_URL + GOOGLE_APPS_SCRIPT_TOKEN (for Email OTP) or RESEND_API_KEY, and/or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID in Netlify Environment Variables.'
         });
       }
 
@@ -166,6 +296,14 @@ export async function handler(event) {
 
       const fallbackEmail = String(process.env.POS_ADMIN_EMAIL || '').trim();
       const targetEmail = String(user.email || (identifier.includes('@') ? identifier : fallbackEmail)).trim();
+
+      if (requestedChannel === 'email' && !targetEmail) {
+        return core.jsonResponse(400, {
+          ok: false,
+          code: 'NO_RECOVERY_EMAIL',
+          error: 'No recovery email is saved on this user account. Ask Super Admin to add an email in Settings -> Staff Management (or choose Telegram OTP).'
+        });
+      }
 
       const otpCode = String(crypto.randomInt(100000, 1000000));
       const expiresAt = Date.now() + OTP_TTL_MS;
@@ -185,20 +323,23 @@ export async function handler(event) {
 
       const accountLabel = `${user.name} (@${user.username})`;
       const subject = `🔐 [Cambodia Print & Frame Pro] Password Reset Code: ${otpCode}`;
+      const reqHeaders = event.headers || {};
+      const reqHost = String(reqHeaders['x-forwarded-host'] || reqHeaders.host || '').trim().replace(/[^a-zA-Z0-9.:-]/g, '');
+      const reqProto = String(reqHeaders['x-forwarded-proto'] || 'https').trim() === 'http' ? 'http' : 'https';
+      const otpInputUrl = reqHost ? `${reqProto}://${reqHost}/#input-otp` : '';
+
       const plainText = [
         `Cambodia Print & Frame Pro — Password Recovery`,
         ``,
         `Account: ${accountLabel} (${user.role})`,
         `Your 6-Digit Verification Code (OTP): ${otpCode}`,
+        otpInputUrl ? `Enter OTP here: ${otpInputUrl}` : '',
         ``,
         `This code expires in 5 minutes (maximum 5 attempts).`,
         `If you did not request this password reset, ignore this message.`
-      ].join('\n');
+      ].filter(Boolean).join('\n');
 
-      const reqHeaders = event.headers || {};
-      const reqHost = String(reqHeaders['x-forwarded-host'] || reqHeaders.host || '').trim().replace(/[^a-zA-Z0-9.:-]/g, '');
-      const reqProto = String(reqHeaders['x-forwarded-proto'] || 'https').trim() === 'http' ? 'http' : 'https';
-      const otpInputUrl = reqHost ? `${reqProto}://${reqHost}/#input-otp` : '';
+      const emailHtml = buildOtpEmailHtml({ accountLabel, role: user.role, otpCode, otpInputUrl });
 
       const tgHtml = [
         `🔐 <b>[RESET OTP] Cambodia Print &amp; Frame Pro</b>`,
@@ -215,23 +356,44 @@ export async function handler(event) {
       ].filter(Boolean).join('\n');
 
       const deliveredChannels = [];
-      const tgRes = await dispatchTelegramOtp({ text: tgHtml });
-      if (tgRes.ok) deliveredChannels.push('telegram');
+      let emailErrDetail = '';
+      if (wantEmail && hasAnyEmail && targetEmail) {
+        let emailSent = false;
+        if (hasResend && !emailSent) {
+          const rRes = await dispatchResendEmail({ toEmail: targetEmail, subject, text: plainText, html: emailHtml });
+          if (rRes.ok) { deliveredChannels.push('email'); emailSent = true; }
+          else if (rRes.detail) emailErrDetail = `Resend: ${rRes.detail}`;
+        }
+        if (hasBrevo && !emailSent) {
+          const bRes = await dispatchBrevoEmail({ toEmail: targetEmail, subject, text: plainText, html: emailHtml });
+          if (bRes.ok) { deliveredChannels.push('email'); emailSent = true; }
+          else if (bRes.detail) emailErrDetail = `Brevo: ${bRes.detail}`;
+        }
+        if (hasGas && !emailSent) {
+          const gasRes = await dispatchGasEmail({ toEmail: targetEmail, subject, text: plainText, html: emailHtml, accountLabel });
+          if (gasRes.ok) { deliveredChannels.push('google_sheets_email'); emailSent = true; }
+          else if (gasRes.detail) emailErrDetail = `Apps Script Mail: ${gasRes.detail}`;
+        }
+      }
 
-      const gasRes = await dispatchGasEmail({ toEmail: targetEmail, subject, text: plainText, accountLabel });
-      if (gasRes.ok) deliveredChannels.push('google_sheets_email');
+      let tgRes = { attempted: false, ok: false };
+      if (wantTelegram && hasTg) {
+        tgRes = await dispatchTelegramOtp({ text: tgHtml });
+        if (tgRes.ok) deliveredChannels.push('telegram');
+      }
 
       if (deliveredChannels.length === 0) {
-        const tgHint = (hasTg && tgRes && tgRes.detail)
+        const tgHint = (wantTelegram && hasTg && tgRes && tgRes.detail)
           ? ` Telegram error: ${tgRes.detail}.`
           : '';
-        const missingEmailHint = (hasGas && !targetEmail)
+        const emailHint = emailErrDetail ? ` Email error: ${emailErrDetail}.` : '';
+        const missingEmailHint = (wantEmail && hasAnyEmail && !targetEmail)
           ? ' No recovery email is saved on this user account (and POS_ADMIN_EMAIL is unset).'
           : '';
         return core.jsonResponse(502, {
           ok: false,
           code: 'OTP_DELIVERY_FAILED',
-          error: `Could not deliver OTP via Telegram or Google Apps Script.${tgHint}${missingEmailHint}`
+          error: `Could not deliver OTP.${emailHint}${tgHint}${missingEmailHint}`
         });
       }
 

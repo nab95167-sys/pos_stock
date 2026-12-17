@@ -336,8 +336,17 @@
                      placeholder="Enter your email or username" autocomplete="username">
             </div>
             <div style="font-size: 12px; color: #64748b; margin-top: 6px; display: flex; align-items: center; gap: 4px;">
-              <span>✈️</span> <span>Enter your staff username (e.g. <code>superadmin</code>) or email to receive a 6-digit OTP on Telegram.</span>
+              <span>📧</span> <span>Enter your staff username (e.g. <code>superadmin</code>) or recovery email to receive a 6-digit OTP.</span>
             </div>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label class="figma-label" for="wizard-otp-channel" id="wizard-channel-label">Send OTP via / ផ្ញើកូដ OTP តាម</label>
+            <select id="wizard-otp-channel" class="figma-input" style="padding-left: 12px !important; height: 42px; font-weight: 600;">
+              <option value="auto">📧+✈️ Email &amp; Telegram (Auto / ស្វ័យប្រវត្តិ)</option>
+              <option value="email">📧 Email Only (ផ្ញើទៅអ៊ីមែល)</option>
+              <option value="telegram">✈️ Telegram Only (ផ្ញើទៅ Telegram)</option>
+            </select>
           </div>
 
           <div id="wizard-step1-error" class="figma-error-banner" style="display: none;"></div>

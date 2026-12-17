@@ -159,12 +159,16 @@ function doPost(e) {
         }
         cache.put(mailCacheKey, String(sentCount + 1), 600);
 
-        MailApp.sendEmail({
+        var mailOpts = {
           to: toEmail,
           subject: subject,
           body: bodyText,
           name: 'Cambodia Print & Frame Pro'
-        });
+        };
+        if (payload && payload.htmlBody) {
+          mailOpts.htmlBody = String(payload.htmlBody).slice(0, 12000);
+        }
+        MailApp.sendEmail(mailOpts);
 
         // Log non-sensitive audit entry in Password_Resets sheet (never logs plaintext OTP!)
         try {

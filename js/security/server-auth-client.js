@@ -261,11 +261,11 @@
       }
     }
 
-    static async requestPasswordReset(identifier) {
+    static async requestPasswordReset(identifier, channel = 'auto') {
       try {
         const res = await this._fetchJson('/api/auth/reset', {
           method: 'POST',
-          body: JSON.stringify({ step: 'request', identifier })
+          body: JSON.stringify({ step: 'request', identifier, channel })
         });
         if (res.status === 404 && (!res.data || !res.data.code)) {
           return { serverUnavailable: true };

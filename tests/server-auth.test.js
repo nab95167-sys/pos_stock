@@ -826,6 +826,76 @@ async function run() {
     assert.strictEqual(adminShortPin.statusCode, 400);
   });
 
+  await test('16. Email OTP Password Reset channel (Resend API + Apps Script HTML Mail + strict EMAIL_NOT_CONFIGURED check)', async () => {
+    delete process.env.GOOGLE_APPS_SCRIPT_URL;
+    delete process.env.GOOGLE_APPS_SCRIPT_TOKEN;
+    delete process.env.RESEND_API_KEY;
+    delete process.env.BREVO_API_KEY;
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_ONLY';
+    process.env.TELEGRAM_CHAT_ID = '-1001234567890';
+
+    try {
+      // 1. Even when Telegram is set, requesting channel="email" without an email provider returns 503 EMAIL_NOT_CONFIGURED
+      const noEmailProv = await authReset.handler(makeEvent('POST', {
+        step: 'request',
+        identifier: 'cashier_sokha',
+        channel: 'email'
+      }));
+      assert.strictEqual(noEmailProv.statusCode, 503);
+      assert.strictEqual(JSON.parse(noEmailProv.body).code, 'EMAIL_NOT_CONFIGURED');
+
+      // 2. Configure RESEND_API_KEY -> status.emailOtpReady === true & Email OTP succeeds with HTML + 6-digit OTP
+      process.env.RESEND_API_KEY = 're_test_placeholder_key';
+      const stEmail = JSON.parse((await authStatus.handler(makeEvent('GET'))).body);
+      assert.strictEqual(stEmail.emailOtpReady, true);
+
+      let sentHtml = '';
+      let sentOtp = '';
+      let sentTo = '';
+      authReset.__setTestDispatcher((channel, payload) => {
+        if (channel === 'resend_email') {
+          sentTo = payload.toEmail;
+          sentHtml = String(payload.html || '');
+          const m = String(payload.text || '').match(/:\s*(\d{6})/);
+          if (m) sentOtp = m[1];
+          return { attempted: true, ok: true, channel: 'email' };
+        }
+        return { attempted: false, ok: false };
+      });
+
+      const reqEmail = await authReset.handler(makeEvent('POST', {
+        step: 'request',
+        identifier: 'cashier_sokha',
+        channel: 'email'
+      }));
+      assert.strictEqual(reqEmail.statusCode, 200);
+      const reqEmailBody = JSON.parse(reqEmail.body);
+      assert.deepStrictEqual(reqEmailBody.channels, ['email']);
+      assert.strictEqual(sentTo, 'cashier.sokha@example.com');
+      assert.strictEqual(sentOtp.length, 6);
+      assert.ok(sentHtml.includes(sentOtp) && sentHtml.includes('Cambodia Print'), 'HTML OTP email must include formatted 6-digit code');
+      assert.ok(!reqEmail.body.includes(sentOtp), 'Plaintext OTP must never leak in HTTP response');
+
+      // Complete full verify -> complete flow using Email OTP
+      const ver = JSON.parse((await authReset.handler(makeEvent('POST', { step: 'verify', identifier: 'cashier_sokha', otp: sentOtp }))).body);
+      assert.strictEqual(ver.ok, true);
+      const comp = await authReset.handler(makeEvent('POST', {
+        step: 'complete',
+        identifier: 'cashier_sokha',
+        verificationToken: ver.verificationToken,
+        newPassword: 'CashierEmailOtp#2031'
+      }));
+      assert.strictEqual(comp.statusCode, 200);
+      const loginOk = await authLogin.handler(makeEvent('POST', { username: 'cashier_sokha', password: 'CashierEmailOtp#2031' }));
+      assert.strictEqual(loginOk.statusCode, 200);
+    } finally {
+      authReset.__setTestDispatcher(null);
+      delete process.env.RESEND_API_KEY;
+      delete process.env.TELEGRAM_BOT_TOKEN;
+      delete process.env.TELEGRAM_CHAT_ID;
+    }
+  });
+
   // Clean up temporary test store & restore env
   try { if (fs.existsSync(TMP_STORE)) fs.unlinkSync(TMP_STORE); } catch (_) {}
   Object.assign(process.env, ORIG_ENV);
