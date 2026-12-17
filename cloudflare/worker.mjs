@@ -821,6 +821,34 @@ function formatPhnomPenhTime(tsMs) {
   }
 }
 
+function notifyPasswordChangedTelegram(env, { targetUser, actorUser = null, method = 'Password Update' }) {
+  if (!hasTelegramProvider(env) || !targetUser) return Promise.resolve({ attempted: false, ok: false });
+  const esc = (v) => String(v || '').replace(/[<>&]/g, '');
+  const targetName = esc(targetUser.name || targetUser.username || 'User');
+  const targetUsername = esc(targetUser.username || '');
+  const targetRole = esc(targetUser.role || 'STAFF');
+  const emailLine = targetUser.email ? `📧 <b>Email:</b> ${maskEmail(targetUser.email)}` : '';
+  const changedBy = actorUser
+    ? `${esc(actorUser.name || actorUser.username)} (@${esc(actorUser.username)} • ${esc(actorUser.role)})`
+    : `${targetName} (@${targetUsername} • Self)`;
+  const timeText = formatPhnomPenhTime(Date.now());
+  const msg = [
+    `🔐 <b>[PASSWORD CHANGED] Cambodia Print &amp; Frame Pro</b>`,
+    `<i>Security Audit Alert / ដំណឹងសុវត្ថិភាពប្ដូរពាក្យសម្ងាត់</i>`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `👤 <b>Account / គណនី:</b> ${targetName} (@${targetUsername})`,
+    `🛡️ <b>Role / តួនាទី:</b> ${targetRole}`,
+    emailLine,
+    `🔧 <b>Changed By / កែដោយ:</b> ${changedBy}`,
+    `📋 <b>Method / វិធីសាស្ត្រ:</b> ${esc(method)}`,
+    `🕒 <b>Time / ម៉ោង:</b> ${timeText}`,
+    `🔒 <b>Sessions / វគ្គចាស់:</b> All previous sessions revoked`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `<i>Password value hidden for security. / ពាក្យសម្ងាត់ត្រូវបានលាក់ដើម្បីសុវត្ថិភាព។</i>`
+  ].filter(Boolean).join('\n');
+  return sendTelegramMessage(env, msg).catch(() => ({ attempted: true, ok: false }));
+}
+
 function buildOtpEmailHtml({ accountLabel, role, otpCode, otpInputUrl, issuedAtText, expiresAtText, ttlMinutes = 5, maxAttempts = 5 }) {
   const safeAccount = String(accountLabel || '').replace(/[<>&"]/g, '');
   const safeRole = String(role || '').replace(/[<>&"]/g, '');
@@ -1080,6 +1108,11 @@ async function handleAuthSetup(request, env) {
     if (oldUsername && oldUsername !== userCheck.username) await clearFailures(env, `login:${oldUsername}`);
 
     const activeSuper = users[superIdx];
+    await notifyPasswordChangedTelegram(env, {
+      targetUser: activeSuper,
+      actorUser: null,
+      method: 'Owner Recovery (POS_RECOVERY_CODE)'
+    });
     const { token, ttl } = await signSession(activeSuper, env);
     return jsonResponse(
       200,
@@ -1475,12 +1508,14 @@ async function handleAuthUsers(request, env) {
         return jsonResponse(409, { ok: false, error: 'Cannot demote or deactivate the last active Super Admin.' });
       }
       let changed = false;
+      let passwordChanged = false;
       if (body.password) {
         const cleanPw = String(body.password).trim();
         const pwCheck = validateStaffSecret(cleanPw, role);
         if (!pwCheck.valid) return jsonResponse(400, { ok: false, error: pwCheck.error });
         target.password_hash = await hashPassword(cleanPw);
         changed = true;
+        passwordChanged = true;
       }
       target.name = String(body.name || target.name).trim().slice(0, 80);
       target.email = String(body.email !== undefined ? body.email : target.email || '').trim().slice(0, 120);
@@ -1502,6 +1537,13 @@ async function handleAuthUsers(request, env) {
       target.updated_at = new Date().toISOString();
       users[existingIdx] = target;
       await saveUsers(env, users);
+      if (passwordChanged) {
+        await notifyPasswordChangedTelegram(env, {
+          targetUser: target,
+          actorUser: actor,
+          method: 'Admin Staff Management Update'
+        });
+      }
       return jsonResponse(200, { ok: true, user: toPublicUser(target) });
     }
 
@@ -1767,7 +1809,7 @@ async function handleAuthReset(request, env) {
     if (!verificationToken || !newPassword) return jsonResponse(400, { ok: false, error: 'Verification token and new password are required.' });
     if (!user) return jsonResponse(400, { ok: false, error: 'Invalid password reset session.' });
 
-    const pwCheck = validateNewSecret(newPassword);
+    const pwCheck = validateStaffSecret(newPassword, user.role);
     if (!pwCheck.valid) return jsonResponse(400, { ok: false, error: pwCheck.error });
 
     const resets = pruneExpiredResets(await loadPasswordResets(env));
@@ -1795,6 +1837,12 @@ async function handleAuthReset(request, env) {
     await savePasswordResets(env, resets);
     await clearFailures(env, `login:${String(user.username || '').toLowerCase()}`);
     await clearFailures(env, `reset_req:${identifier}`);
+
+    await notifyPasswordChangedTelegram(env, {
+      targetUser: users[idx],
+      actorUser: null,
+      method: 'OTP Password Reset'
+    });
 
     return jsonResponse(200, { ok: true, user: toPublicUser(users[idx]), message: 'Password reset successfully. All prior sessions have been revoked.' });
   }

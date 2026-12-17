@@ -362,6 +362,66 @@ async function run() {
     assert.ok(bundleSrc.includes("? 'dashboard'"), 'Admin/Super Admin first login must default to dashboard');
   });
 
+  await test('11. Telegram security alert fires on ANY user password change (OTP Reset & Admin Update) without leaking password', async () => {
+    const tgAlerts = [];
+    let sentOtp = '';
+    mod.__setWorkerTestHooks({
+      dispatch: async (ch, payload) => {
+        if (ch === 'telegram') {
+          tgAlerts.push(String(payload.text || ''));
+          return { attempted: true, ok: true };
+        }
+        if (ch === 'resend_email') {
+          const m = String(payload.text || '').match(/:\s*(\d{6})/);
+          if (m) sentOtp = m[1];
+          return { attempted: true, ok: true, channel: 'email' };
+        }
+        return { attempted: false, ok: false };
+      }
+    });
+
+    // A) Another user (sokha / CASHIER) resets password via Email OTP
+    const reqRes = await worker.fetch(makeReq('/api/auth/reset', {
+      method: 'POST',
+      body: { step: 'request', identifier: 'sokha@gmail.com', channel: 'email' }
+    }), env);
+    assert.strictEqual(reqRes.status, 200);
+    assert.strictEqual(sentOtp.length, 6);
+
+    const verRes = await (await worker.fetch(makeReq('/api/auth/reset', {
+      method: 'POST',
+      body: { step: 'verify', identifier: 'sokha@gmail.com', otp: sentOtp }
+    }), env)).json();
+    assert.strictEqual(verRes.ok, true);
+
+    const doneRes = await worker.fetch(makeReq('/api/auth/reset', {
+      method: 'POST',
+      body: { step: 'complete', identifier: 'sokha@gmail.com', verificationToken: verRes.verificationToken, newPassword: 'SokhaChanged#2030' }
+    }), env);
+    assert.strictEqual(doneRes.status, 200);
+    assert.ok(tgAlerts.some(t => t.includes('[PASSWORD CHANGED]') && t.includes('@sokha') && t.includes('OTP Password Reset')), 'Must send Telegram alert when user resets password via OTP');
+    assert.strictEqual(tgAlerts.some(t => t.includes('SokhaChanged#2030')), false, 'Must NEVER leak plaintext password in Telegram alert');
+
+    // B) Super Admin changes another user's password via Staff Management (/api/auth/users)
+    const listBody = await (await worker.fetch(makeReq('/api/auth/users', { cookie: saCookie }), env)).json();
+    const sokhaUser = listBody.users.find(u => u.username === 'sokha');
+    assert.ok(sokhaUser);
+
+    const beforeCount = tgAlerts.length;
+    const updRes = await worker.fetch(makeReq('/api/auth/users', {
+      method: 'POST',
+      cookie: saCookie,
+      body: { id: sokhaUser.id, name: sokhaUser.name, email: sokhaUser.email, role: 'CASHIER', password: '7391', active: true }
+    }), env);
+    assert.strictEqual(updRes.status, 200);
+    assert.ok(tgAlerts.length > beforeCount, 'Must send Telegram alert when Admin changes staff password/PIN');
+    const lastAlert = tgAlerts[tgAlerts.length - 1];
+    assert.ok(lastAlert.includes('[PASSWORD CHANGED]') && lastAlert.includes('@sokha') && lastAlert.includes('Admin Staff Management Update'));
+    assert.strictEqual(lastAlert.includes('7391'), false, 'Must NEVER leak plaintext PIN in Telegram alert');
+
+    mod.__setWorkerTestHooks({});
+  });
+
   const passed = results.filter(r => r.passed).length;
   const failed = results.filter(r => !r.passed).length;
   console.log(`\n=============================================================`);
