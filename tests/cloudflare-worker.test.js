@@ -352,6 +352,16 @@ async function run() {
     assert.strictEqual(bundleSrc.includes("id=\"btn-force-sync-now\" ${!s.google_apps_script_url ? 'disabled' : ''}"), false, 'Force Full Sync button must stay enabled when Server Relay is active');
   });
 
+  await test('10. Dashboard first-login routing & viewport guard prevents SettingsView from hijacking Dashboard', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const root = path.resolve(__dirname, '..');
+    const bundleSrc = fs.readFileSync(path.join(root, 'js', 'pos-bundle.js'), 'utf8');
+    assert.ok(bundleSrc.includes('view._viewportGuarded = true;'), 'Must guard all views so inactive views cannot overwrite #app-viewport');
+    assert.ok(bundleSrc.includes("store.on('users:updated', renderIfActive);"), 'SettingsView must guard users:updated listener against hijacking Dashboard');
+    assert.ok(bundleSrc.includes("? 'dashboard'"), 'Admin/Super Admin first login must default to dashboard');
+  });
+
   const passed = results.filter(r => r.passed).length;
   const failed = results.filter(r => !r.passed).length;
   console.log(`\n=============================================================`);

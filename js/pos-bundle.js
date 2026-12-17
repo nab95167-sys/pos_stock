@@ -4482,6 +4482,7 @@
 
 
 
+
 /* ==========================================================================
    CAMBODIA PRINT & FRAME PRO - STANDALONE COMPILATION BUNDLE
    Zero-dependency, runs on file:// and http:// in all modern browsers.
@@ -7524,6 +7525,14 @@
       this.isLocked = true;
       store.currentUser = null;
       SessionSecurity.clearSession();
+      try {
+        if (typeof window !== 'undefined' && window.location && window.history && typeof window.history.replaceState === 'function') {
+          const h = String(window.location.hash || '');
+          if (h && h !== '#login' && h !== '#input-otp') {
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          }
+        }
+      } catch (_) {}
       window.dispatchEvent(new CustomEvent('printpro:terminal-locked'));
     }
 
@@ -19315,11 +19324,15 @@
     }
 
     init() {
-      store.on('settings:updated', () => { if (typeof app !== 'undefined' && app && app.currentViewId !== 'settings') return; this.render(); });
-      store.on('coupons:updated', () => this.render());
-      store.on('users:updated', () => this.render());
-      store.on('permissions:updated', () => this.render());
-      store.on('user:changed', () => this.render());
+      const renderIfActive = () => {
+        if (typeof app !== 'undefined' && app && app.currentViewId !== 'settings') return;
+        this.render();
+      };
+      store.on('settings:updated', renderIfActive);
+      store.on('coupons:updated', renderIfActive);
+      store.on('users:updated', renderIfActive);
+      store.on('permissions:updated', renderIfActive);
+      store.on('user:changed', renderIfActive);
       window.addEventListener('printpro:language-changed', () => {
         if (this.container && this.container.id === 'app-viewport' && typeof app !== 'undefined' && app && app.views && app.views[app.currentViewId] !== this) return;
         this.render();
@@ -22854,9 +22867,15 @@
         if (this.sidebar) this.sidebar.render();
       }
 
-      const defaultView = user.role === 'STOCK_MANAGER' ? 'inventory' : 'pos';
-      const hash = window.location.hash.replace('#', '');
-      const target = (hash && AuthService.canAccessView(hash)) ? hash : defaultView;
+      const roleUpper = String((user && user.role) || '').toUpperCase();
+      const defaultView = (roleUpper === 'STOCK_MANAGER' || roleUpper === 'INVENTORY_STAFF')
+        ? 'inventory'
+        : ((roleUpper === 'SUPER_ADMIN' || roleUpper === 'ADMIN' || roleUpper === 'MANAGER' || roleUpper === 'ACCOUNTANT') && AuthService.canAccessView('dashboard')
+          ? 'dashboard'
+          : 'pos');
+      const rawHash = String(window.location.hash || '').replace('#', '').trim();
+      const validHash = (rawHash && this.views && this.views[rawHash] && AuthService.canAccessView(rawHash)) ? rawHash : '';
+      const target = validHash || defaultView;
       this.navigateTo(target);
 
       const userName = (user.name || 'User').split('/')[0].trim();
@@ -22916,6 +22935,19 @@
         adjustments: new AdjustmentsView(vpId),
         settings: new SettingsView(vpId)
       };
+
+      // Universal viewport guard: prevent any inactive view's background store listener from overwriting #app-viewport
+      Object.keys(this.views).forEach((vid) => {
+        const view = this.views[vid];
+        if (view && typeof view.render === 'function' && !view._viewportGuarded) {
+          const origRender = view.render.bind(view);
+          view.render = (...args) => {
+            if (this.currentViewId !== vid) return;
+            return origRender(...args);
+          };
+          view._viewportGuarded = true;
+        }
+      });
 
       // Initialize Hardware USB Barcode Scanner Wedge listener
       BarcodeScannerService.init((code) => {
