@@ -801,33 +801,148 @@ function isCustomPublicDomain(originUrl) {
   }
 }
 
-function buildOtpEmailHtml({ accountLabel, role, otpCode, otpInputUrl }) {
+function formatPhnomPenhTime(tsMs) {
+  try {
+    const dt = new Date(Number(tsMs) || Date.now());
+    const formatted = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Phnom_Penh',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true
+    }).format(dt);
+    return `${formatted} (Phnom Penh)`;
+  } catch (_) {
+    const dt = new Date((Number(tsMs) || Date.now()) + 7 * 60 * 60 * 1000);
+    return `${dt.toISOString().replace('T', ' ').slice(0, 19)} UTC+7`;
+  }
+}
+
+function buildOtpEmailHtml({ accountLabel, role, otpCode, otpInputUrl, issuedAtText, expiresAtText, ttlMinutes = 5, maxAttempts = 5 }) {
   const safeAccount = String(accountLabel || '').replace(/[<>&"]/g, '');
   const safeRole = String(role || '').replace(/[<>&"]/g, '');
+  const safeIssued = String(issuedAtText || '').replace(/[<>&"]/g, '');
+  const safeExpires = String(expiresAtText || '').replace(/[<>&"]/g, '');
   const includeLink = isCustomPublicDomain(otpInputUrl);
   const safeUrl = includeLink ? String(otpInputUrl || '').replace(/[<>&"]/g, '') : '';
   return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><title>Verification Code</title></head>
-<body style="margin:0;padding:20px;background-color:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#1e293b;line-height:1.6;">
-  <div style="max-width:500px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:24px;">
-    <p style="margin:0 0 12px;font-size:16px;font-weight:700;color:#0f172a;">Cambodia Print &amp; Frame Pro</p>
-    <p style="margin:0 0 14px;font-size:14px;color:#334155;">Hello ${safeAccount} (${safeRole}),</p>
-    <p style="margin:0 0 14px;font-size:14px;color:#334155;">
-      Here is your 6-digit verification code to reset your password (លេខកូដផ្ទៀងផ្ទាត់ ៦ ខ្ទង់សម្រាប់កំណត់ពាក្យសម្ងាត់ឡើងវិញ):
-    </p>
-    <div style="background:#f1f5f9;border-radius:6px;padding:14px 18px;margin:16px 0;text-align:center;">
-      <span style="font-size:28px;font-weight:700;letter-spacing:6px;color:#0f172a;font-family:'Courier New',Courier,monospace;">${otpCode}</span>
-    </div>
-    <p style="margin:0 0 12px;font-size:13px;color:#475569;">
-      Return to the Cambodia Print &amp; Frame Pro sign-in page and enter this code. It expires in 5 minutes (ផុតកំណត់ក្នុងរយៈពេល ៥ នាទី).
-    </p>
-    ${safeUrl ? `<p style="margin:0 0 12px;font-size:13px;color:#475569;">Sign-in page: <a href="${safeUrl}" style="color:#1d4ed8;">${safeUrl}</a></p>` : ''}
-    <hr style="border:none;border-top:1px solid #e2e8f0;margin:18px 0;">
-    <p style="margin:0;font-size:12px;color:#64748b;">
-      If you did not request this code, you can safely ignore this email. Do not share this code with anyone.
-    </p>
-  </div>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Verification Code — Cambodia Print &amp; Frame Pro</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f1f5f9;padding:28px 14px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="540" cellspacing="0" cellpadding="0" border="0" style="max-width:540px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;">
+          <!-- Top Executive Accent Bar -->
+          <tr>
+            <td style="height:5px;background-color:#1e3a8a;font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+
+          <!-- Brand Header -->
+          <tr>
+            <td style="padding:26px 30px 18px 30px;border-bottom:1px solid #f1f5f9;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td width="44" valign="middle">
+                    <div style="width:40px;height:40px;border-radius:10px;background-color:#1e3a8a;color:#ffffff;font-weight:800;font-size:15px;line-height:40px;text-align:center;letter-spacing:0.5px;">PF</div>
+                  </td>
+                  <td valign="middle" style="padding-left:12px;">
+                    <div style="font-size:16px;font-weight:700;color:#0f172a;letter-spacing:-0.2px;">Cambodia Print &amp; Frame Pro</div>
+                    <div style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:0.8px;margin-top:2px;">Security Verification &bull; ការផ្ទៀងផ្ទាត់សុវត្ថិភាព</div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Main Body -->
+          <tr>
+            <td style="padding:24px 30px 10px 30px;">
+              <p style="margin:0 0 8px 0;font-size:15px;font-weight:600;color:#0f172a;">Password Reset Verification Code</p>
+              <p style="margin:0 0 14px 0;font-size:13.5px;color:#475569;line-height:1.6;">
+                Hello <strong>${safeAccount}</strong>, use the 6-digit verification code below to reset your password.<br>
+                <span style="color:#64748b;">សួស្តី! សូមប្រើលេខកូដផ្ទៀងផ្ទាត់ ៦ ខ្ទង់ខាងក្រោម ដើម្បីកំណត់ពាក្យសម្ងាត់របស់អ្នកឡើងវិញ។</span>
+              </p>
+
+              <!-- Premium OTP Code Card -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0 20px 0;background-color:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;">
+                <tr>
+                  <td align="center" style="padding:22px 16px 20px 16px;">
+                    <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:1.4px;margin-bottom:10px;">
+                      One-Time Verification Code &bull; លេខកូដ OTP
+                    </div>
+                    <div style="font-family:'Courier New',Courier,monospace;font-size:36px;font-weight:800;letter-spacing:10px;color:#1e3a8a;line-height:1.2;padding-left:10px;">
+                      ${otpCode}
+                    </div>
+                    <div style="margin-top:12px;">
+                      <span style="display:inline-block;background-color:#e0e7ff;color:#1e40af;font-size:11.5px;font-weight:600;padding:4px 12px;border-radius:999px;">
+                        Valid for ${ttlMinutes} minutes &bull; មានសុពលភាព ${ttlMinutes} នាទី
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Structured Verification Details -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid #e2e8f0;border-radius:10px;margin-bottom:18px;font-size:12.5px;">
+                <tr>
+                  <td style="padding:10px 14px;color:#64748b;border-bottom:1px solid #f1f5f9;width:44%;">Account / គណនី</td>
+                  <td style="padding:10px 14px;color:#0f172a;font-weight:600;border-bottom:1px solid #f1f5f9;text-align:right;">${safeAccount}</td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 14px;color:#64748b;border-bottom:1px solid #f1f5f9;">Role / តួនាទី</td>
+                  <td style="padding:10px 14px;color:#0f172a;font-weight:600;border-bottom:1px solid #f1f5f9;text-align:right;">${safeRole}</td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 14px;color:#64748b;border-bottom:1px solid #f1f5f9;">Issued At / ម៉ោងផ្ញើ</td>
+                  <td style="padding:10px 14px;color:#0f172a;font-weight:600;border-bottom:1px solid #f1f5f9;text-align:right;">${safeIssued}</td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 14px;color:#64748b;border-bottom:1px solid #f1f5f9;">Expires At / ផុតកំណត់</td>
+                  <td style="padding:10px 14px;color:#b91c1c;font-weight:700;border-bottom:1px solid #f1f5f9;text-align:right;">${safeExpires}</td>
+                </tr>
+                <tr>
+                  <td style="padding:10px 14px;color:#64748b;">Validity / សុពលភាព</td>
+                  <td style="padding:10px 14px;color:#0f172a;font-weight:600;text-align:right;">${ttlMinutes} min (max ${maxAttempts} attempts)</td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 14px 0;font-size:13px;color:#334155;line-height:1.55;">
+                Return to your <strong>Cambodia Print &amp; Frame Pro</strong> sign-in page and enter this 6-digit code before <strong>${safeExpires}</strong>.<br>
+                <span style="color:#64748b;">សូមត្រឡប់ទៅផ្ទាំងចូលប្រព័ន្ធ ហើយបញ្ចូលលេខកូដ ៦ ខ្ទង់នេះមុនម៉ោងផុតកំណត់។</span>
+              </p>
+              ${safeUrl ? `<p style="margin:0 0 14px 0;font-size:13px;color:#334155;">Sign-in page: <a href="${safeUrl}" style="color:#1d4ed8;font-weight:600;">${safeUrl}</a></p>` : ''}
+
+              <!-- Security Notice -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;border-left:3px solid #64748b;border-radius:0 6px 6px 0;margin:8px 0 16px 0;">
+                <tr>
+                  <td style="padding:10px 14px;font-size:12px;color:#475569;line-height:1.55;">
+                    <strong>Security Notice:</strong> Never share this verification code with anyone, including staff. If you did not request a password reset, you can safely ignore this email.<br>
+                    <span style="color:#64748b;">សូមកុំចែករំលែកលេខកូដ OTP នេះជាមួយអ្នកដទៃឡើយ។ ប្រសិនបើអ្នកមិនបានស្នើសុំកំណត់ពាក្យសម្ងាត់ឡើងវិញទេ សូមមិនបាច់អើពើនឹងអ៊ីមែលនេះទេ។</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:16px 30px 22px 30px;background-color:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;">
+              <div style="font-size:12px;font-weight:600;color:#334155;">Cambodia Print &amp; Frame Pro &bull; Enterprise POS &amp; ERP</div>
+              <div style="font-size:11px;color:#94a3b8;margin-top:4px;">Phnom Penh, Cambodia &bull; Automated Account Security Notification</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`.trim();
 }
@@ -1503,7 +1618,11 @@ async function handleAuthReset(request, env) {
     }
 
     const otpCode = randomOtp6();
-    const expiresAt = Date.now() + OTP_TTL_MS;
+    const issuedAt = Date.now();
+    const expiresAt = issuedAt + OTP_TTL_MS;
+    const ttlMinutes = Math.round(OTP_TTL_MS / 60000);
+    const issuedAtText = formatPhnomPenhTime(issuedAt);
+    const expiresAtText = formatPhnomPenhTime(expiresAt);
     const resets = pruneExpiredResets(await loadPasswordResets(env));
     resets[user.id] = {
       userId: user.id,
@@ -1514,7 +1633,7 @@ async function handleAuthReset(request, env) {
       verified: false,
       verifyTokenHash: null,
       verifyExpiresAt: 0,
-      createdAt: Date.now()
+      createdAt: issuedAt
     };
     await savePasswordResets(env, resets);
 
@@ -1523,28 +1642,45 @@ async function handleAuthReset(request, env) {
     const accountLabel = `${user.name} (@${user.username})`;
     const subject = 'Verification code for Cambodia Print & Frame Pro';
     const plainText = [
+      `Cambodia Print & Frame Pro — Security Verification`,
+      ``,
       `Hello ${accountLabel} (${user.role}),`,
+      `Use this 6-digit verification code to reset your password:`,
+      `Verification Code (OTP): ${otpCode}`,
       ``,
-      `Your 6-digit verification code for Cambodia Print & Frame Pro: ${otpCode}`,
+      `Issued At: ${issuedAtText}`,
+      `Expires At: ${expiresAtText}`,
+      `Validity: ${ttlMinutes} minutes (maximum ${MAX_OTP_ATTEMPTS} attempts)`,
       ``,
-      `Return to the Cambodia Print & Frame Pro sign-in page and enter this code.`,
+      `Return to your Cambodia Print & Frame Pro sign-in page and enter this code before it expires.`,
       ...(isCustomPublicDomain(otpInputUrl) ? [`Sign-in page: ${otpInputUrl}`] : []),
-      `This code expires in 5 minutes (maximum 5 attempts).`,
       ``,
-      `If you did not request this code, you can safely ignore this email.`
+      `Security Notice: Never share this verification code with anyone. If you did not request a password reset, you can safely ignore this email.`
     ].join('\n');
-    const emailHtml = buildOtpEmailHtml({ accountLabel, role: user.role, otpCode, otpInputUrl });
+    const emailHtml = buildOtpEmailHtml({
+      accountLabel,
+      role: user.role,
+      otpCode,
+      otpInputUrl,
+      issuedAtText,
+      expiresAtText,
+      ttlMinutes,
+      maxAttempts: MAX_OTP_ATTEMPTS
+    });
     const tgHtml = [
-      `🔐 <b>[RESET OTP] Cambodia Print &amp; Frame Pro</b>`,
+      `<b>Cambodia Print &amp; Frame Pro</b>`,
+      `<i>Security Verification / ការផ្ទៀងផ្ទាត់សុវត្ថិភាព</i>`,
       `━━━━━━━━━━━━━━━━━━━━`,
       `👤 <b>Account / គណនី:</b> ${String(user.name || '').replace(/[<>&]/g, '')} (@${String(user.username || '').replace(/[<>&]/g, '')})`,
       `🛡️ <b>Role / តួនាទី:</b> ${String(user.role || '')}`,
       targetEmail ? `📧 <b>Email:</b> ${maskEmail(targetEmail)}` : '',
-      `⏰ <b>Expires / ផុតកំណត់:</b> 5 minutes (៥ នាទី)`,
+      `🕒 <b>Issued / ម៉ោងផ្ញើ:</b> ${issuedAtText}`,
+      `⏰ <b>Expires / ផុតកំណត់:</b> ${expiresAtText} (${ttlMinutes} min / ${ttlMinutes} នាទី)`,
       ``,
-      `👉 <b>OTP Code / លេខកូដ OTP:</b> <code>${otpCode}</code>`,
-      `\n🔗 <b>Enter OTP / បញ្ចូលកូដ:</b>\n${otpInputUrl}`,
-      `━━━━━━━━━━━━━━━━━━━━`
+      `<blockquote><b>Verification Code (OTP):</b> <code>${otpCode}</code>\n<i>Valid for ${ttlMinutes} minutes (max ${MAX_OTP_ATTEMPTS} attempts)</i></blockquote>`,
+      `🔗 <b>Enter OTP / បញ្ចូលកូដ:</b> ${otpInputUrl}`,
+      `━━━━━━━━━━━━━━━━━━━━`,
+      `<i>Never share this OTP code with anyone. / សូមកុំចែករំលែកលេខកូដនេះជាមួយអ្នកដទៃ។</i>`
     ].filter(Boolean).join('\n');
 
     const deliveredChannels = [];

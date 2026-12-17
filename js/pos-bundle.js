@@ -4481,6 +4481,7 @@
 
 
 
+
 /* ==========================================================================
    CAMBODIA PRINT & FRAME PRO - STANDALONE COMPILATION BUNDLE
    Zero-dependency, runs on file:// and http:// in all modern browsers.
@@ -24026,8 +24027,8 @@
           ? 'លេខកូដ OTP ៦ ខ្ទង់ត្រូវបានផ្ញើទៅ Email របស់អ្នករួចរាល់!'
           : 'Verification code sent to your email!';
         if (checkSub) checkSub.textContent = isKh
-          ? 'សូមពិនិត្យប្រអប់សំបុត្រ Email របស់អ្នក (រួមទាំងថត Spam)។'
-          : 'Please check your inbox and spam folder for the 6-digit code.';
+          ? 'សូមពិនិត្យប្រអប់សំបុត្រ Email របស់អ្នក (ផុតកំណត់ក្នុង ៥ នាទី • អតិបរមា ៥ ដង)។'
+          : 'Please check your email inbox for the 6-digit OTP code (expires in 5 minutes, max 5 attempts).';
         if (step3Sub) step3Sub.textContent = isKh
           ? 'សូមបញ្ចូលលេខកូដ OTP ៦ ខ្ទង់ដែលបានផ្ញើទៅ Email របស់អ្នក។'
           : 'Enter the 6-digit verification code sent to your email.';
