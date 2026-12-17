@@ -288,6 +288,56 @@ async function run() {
     mod.__setWorkerTestHooks({});
   });
 
+  await test('8. Server-Side Google Sheets Sync Relay (/api/sync/sheets): blocks unauth (401), blocks purge (400), strips secrets & syncs', async () => {
+    const sheetsEnv = {
+      ...env,
+      GOOGLE_APPS_SCRIPT_URL: 'https://script.google.com/macros/s/demo-cf/exec',
+      GOOGLE_APPS_SCRIPT_TOKEN: 'S'.repeat(40)
+    };
+    const st = await (await worker.fetch(makeReq('/api/auth/status'), sheetsEnv)).json();
+    assert.strictEqual(st.sheetsSyncReady, true);
+
+    const unauth = await worker.fetch(makeReq('/api/sync/sheets', { method: 'POST', body: { action: 'ping' } }), sheetsEnv);
+    assert.strictEqual(unauth.status, 401);
+
+    const blockedPurge = await worker.fetch(makeReq('/api/sync/sheets', {
+      method: 'POST',
+      cookie: saCookie,
+      body: { action: 'purgeDatabase', payload: {} }
+    }), sheetsEnv);
+    assert.strictEqual(blockedPurge.status, 400);
+
+    let relayedPayload = null;
+    mod.__setWorkerTestHooks({
+      dispatch: async (ch, data) => {
+        if (ch === 'gas_sync') {
+          relayedPayload = data.payload;
+          return { success: true, message: 'Synced to Google Sheet' };
+        }
+        return { success: false };
+      }
+    });
+
+    const syncRes = await worker.fetch(makeReq('/api/sync/sheets', {
+      method: 'POST',
+      cookie: saCookie,
+      body: {
+        action: 'syncDatabase',
+        payload: {
+          settings: { shop_name_en: 'Cambodia Print', cloud_sync_token: 'SECRET_SHOULD_STRIP', telegram_bot_token: 'TG_STRIP' },
+          users: [{ id: 'u1', username: 'sokha', pin_hash: 'HASH_STRIP' }],
+          invoices: [{ id: 'INV-001', grand_total_usd: 15 }]
+        }
+      }
+    }), sheetsEnv);
+    assert.strictEqual(syncRes.status, 200);
+    const syncBody = await syncRes.json();
+    assert.strictEqual(syncBody.success, true);
+    assert.strictEqual(relayedPayload.settings.cloud_sync_token, undefined, 'Must strip cloud_sync_token before relaying');
+    assert.strictEqual(relayedPayload.users[0].pin_hash, undefined, 'Must strip pin_hash before relaying');
+    mod.__setWorkerTestHooks({});
+  });
+
   const passed = results.filter(r => r.passed).length;
   const failed = results.filter(r => !r.passed).length;
   console.log(`\n=============================================================`);

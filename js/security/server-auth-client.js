@@ -31,6 +31,33 @@
       return !this.isServerAuthActive();
     }
 
+    static isSheetsServerRelayReady() {
+      return Boolean(this._statusCache && this._statusCache.sheetsSyncReady === true);
+    }
+
+    static async syncSheetsRelay(action, payload = {}) {
+      try {
+        const res = await this._fetchJson('/api/sync/sheets', {
+          method: 'POST',
+          body: JSON.stringify({ action, payload })
+        });
+        if (res.status === 404 && (!res.data || !res.data.message)) {
+          return { success: false, unavailable: true };
+        }
+        return {
+          success: Boolean(res.ok && res.data && (res.data.success || res.data.ok)),
+          status: res.status,
+          channel: (res.data && res.data.channel) || 'CLOUDFLARE_SHEETS_RELAY',
+          message: (res.data && (res.data.message || res.data.error)) || (res.ok ? 'Synced' : 'Google Sheets sync failed'),
+          details: res.data && res.data.details,
+          data: res.data && res.data.data,
+          synced_at: (res.data && res.data.synced_at) || new Date().toISOString()
+        };
+      } catch (err) {
+        return { success: false, unavailable: true, message: err && err.message ? err.message : 'Network error' };
+      }
+    }
+
     static async _fetchJson(url, options = {}) {
       const resp = await fetch(url, {
         credentials: 'same-origin',

@@ -237,6 +237,14 @@ function hasTelegramProvider(env) {
   return Boolean(String(env.TELEGRAM_BOT_TOKEN || '').trim() && String(env.TELEGRAM_CHAT_ID || '').trim());
 }
 
+function hasSheetsSyncProvider(env) {
+  if (!env) return false;
+  return Boolean(
+    String(env.GOOGLE_APPS_SCRIPT_URL || '').trim() &&
+    String(env.GOOGLE_APPS_SCRIPT_TOKEN || env.POS_SYNC_TOKEN || '').trim()
+  );
+}
+
 function validateUsername(raw) {
   const clean = String(raw || '').trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,32}$/.test(clean)) {
@@ -444,9 +452,9 @@ function checkSameOrigin(request, env) {
   }
 }
 
-async function parseJsonBody(request) {
+async function parseJsonBody(request, maxBytes = 64 * 1024) {
   const raw = await request.text();
-  if (raw.length > 64 * 1024) {
+  if (raw.length > maxBytes) {
     const err = new Error('Request body too large');
     err.statusCode = 413;
     throw err;
@@ -818,6 +826,7 @@ async function handleAuthStatus(request, env) {
   const googleOAuthReady = Boolean(getGoogleOAuthConfig(env));
   const emailOtpReady = hasEmailOtpProvider(env);
   const telegramOtpReady = hasTelegramProvider(env);
+  const sheetsSyncReady = hasSheetsSyncProvider(env);
 
   if (!configured) {
     return jsonResponse(200, {
@@ -829,6 +838,7 @@ async function handleAuthStatus(request, env) {
       googleOAuthReady,
       emailOtpReady,
       telegramOtpReady,
+      sheetsSyncReady,
       initialized: false,
       authenticated: false,
       user: null,
@@ -855,6 +865,7 @@ async function handleAuthStatus(request, env) {
     googleOAuthReady,
     emailOtpReady,
     telegramOtpReady,
+    sheetsSyncReady,
     initialized,
     authenticated: Boolean(activeUser),
     user: activeUser,
@@ -1825,6 +1836,95 @@ async function handleNotifyTelegram(request, env) {
   return jsonResponse(200, { ok: true, channel: 'CLOUDFLARE_SERVER_RELAY', messageId: sent.messageId || null });
 }
 
+async function handleSyncSheets(request, env) {
+  if (request.method !== 'POST') return jsonResponse(405, { ok: false, success: false, message: 'Method not allowed' });
+  if (!checkSameOrigin(request, env)) return jsonResponse(403, { ok: false, success: false, message: 'Cross-origin request rejected' });
+  const session = await verifySessionAsync(request, env);
+  if (!session) return jsonResponse(401, { ok: false, success: false, message: 'Authentication required to sync with Google Sheets.' });
+
+  const gasUrl = String((env && env.GOOGLE_APPS_SCRIPT_URL) || '').trim();
+  const gasToken = String((env && (env.GOOGLE_APPS_SCRIPT_TOKEN || env.POS_SYNC_TOKEN)) || '').trim();
+  if (!gasUrl || !gasToken) {
+    return jsonResponse(503, {
+      ok: false,
+      success: false,
+      message: 'Google Sheets server relay is not configured (missing GOOGLE_APPS_SCRIPT_URL or GOOGLE_APPS_SCRIPT_TOKEN).'
+    });
+  }
+
+  const body = await parseJsonBody(request, 5 * 1024 * 1024);
+  const action = String(body.action || '').trim();
+  const allowedActions = new Set(['ping', 'syncDatabase', 'appendInvoice']);
+  if (!allowedActions.has(action)) {
+    return jsonResponse(400, { ok: false, success: false, message: 'Unsupported sync action.' });
+  }
+
+  // Strip sensitive tokens/hashes from payload before relaying to Google Sheets
+  let safePayload = body.payload && typeof body.payload === 'object' ? { ...body.payload } : {};
+  if (safePayload.settings && typeof safePayload.settings === 'object') {
+    safePayload.settings = { ...safePayload.settings };
+    delete safePayload.settings.cloud_sync_token;
+    delete safePayload.settings.telegram_bot_token;
+  }
+  if (Array.isArray(safePayload.users)) {
+    safePayload.users = safePayload.users.map(u => {
+      if (!u || typeof u !== 'object') return u;
+      const clean = { ...u };
+      delete clean.pin;
+      delete clean.pin_hash;
+      delete clean.password;
+      delete clean.password_hash;
+      return clean;
+    });
+  }
+
+  if (_testHooks.dispatch) {
+    const mocked = await _testHooks.dispatch('gas_sync', { action, payload: safePayload });
+    return jsonResponse(mocked && mocked.success ? 200 : 502, {
+      ok: Boolean(mocked && mocked.success),
+      success: Boolean(mocked && mocked.success),
+      channel: 'CLOUDFLARE_SHEETS_RELAY',
+      message: (mocked && mocked.message) || (mocked && mocked.success ? 'Synced' : 'Sync failed'),
+      details: mocked && mocked.details,
+      synced_at: new Date().toISOString()
+    });
+  }
+
+  try {
+    const resp = await fetch(gasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      redirect: 'follow',
+      body: JSON.stringify({ action, token: gasToken, payload: safePayload })
+    });
+    const text = await resp.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch (_) {}
+    if (!data) {
+      if (text.includes('<!DOCTYPE') || text.includes('accounts.google.com')) {
+        return jsonResponse(502, {
+          ok: false,
+          success: false,
+          message: 'Google Apps Script permission error: Deploy Web App with "Who has access: Anyone".'
+        });
+      }
+      return jsonResponse(502, { ok: false, success: false, message: `Invalid response from Google Apps Script (HTTP ${resp.status}).` });
+    }
+    const ok = Boolean(data.success === true || data.status === 'ok' || data.ok === true);
+    return jsonResponse(ok ? 200 : (Number(data.code) >= 400 && Number(data.code) < 600 ? Number(data.code) : 502), {
+      ok,
+      success: ok,
+      channel: 'CLOUDFLARE_SHEETS_RELAY',
+      message: data.message || (ok ? 'Synced to Google Sheets' : 'Google Sheets sync failed'),
+      details: data.details || null,
+      data,
+      synced_at: data.synced_at || new Date().toISOString()
+    });
+  } catch (err) {
+    return jsonResponse(502, { ok: false, success: false, message: err && err.message ? err.message : 'Unable to reach Google Apps Script.' });
+  }
+}
+
 // ============================================================================
 // Main Cloudflare Worker Fetch Entrypoint
 // ============================================================================
@@ -1843,6 +1943,7 @@ export default {
       if (p === '/api/auth/reset') return await handleAuthReset(request, env);
       if (p === '/api/auth/google') return await handleAuthGoogle(request, env);
       if (p === '/api/notify/telegram') return await handleNotifyTelegram(request, env);
+      if (p === '/api/sync/sheets') return await handleSyncSheets(request, env);
       if (p.startsWith('/api/')) {
         return jsonResponse(404, { ok: false, error: 'API endpoint not found.' });
       }

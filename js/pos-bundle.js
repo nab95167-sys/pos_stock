@@ -2751,6 +2751,33 @@
       return !this.isServerAuthActive();
     }
 
+    static isSheetsServerRelayReady() {
+      return Boolean(this._statusCache && this._statusCache.sheetsSyncReady === true);
+    }
+
+    static async syncSheetsRelay(action, payload = {}) {
+      try {
+        const res = await this._fetchJson('/api/sync/sheets', {
+          method: 'POST',
+          body: JSON.stringify({ action, payload })
+        });
+        if (res.status === 404 && (!res.data || !res.data.message)) {
+          return { success: false, unavailable: true };
+        }
+        return {
+          success: Boolean(res.ok && res.data && (res.data.success || res.data.ok)),
+          status: res.status,
+          channel: (res.data && res.data.channel) || 'CLOUDFLARE_SHEETS_RELAY',
+          message: (res.data && (res.data.message || res.data.error)) || (res.ok ? 'Synced' : 'Google Sheets sync failed'),
+          details: res.data && res.data.details,
+          data: res.data && res.data.data,
+          synced_at: (res.data && res.data.synced_at) || new Date().toISOString()
+        };
+      } catch (err) {
+        return { success: false, unavailable: true, message: err && err.message ? err.message : 'Network error' };
+      }
+    }
+
     static async _fetchJson(url, options = {}) {
       const resp = await fetch(url, {
         credentials: 'same-origin',
@@ -4404,6 +4431,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
+
+
 
 
 
@@ -7074,6 +7104,11 @@
     }
 
     async testConnection() {
+      const hasLocalConfig = Boolean(this.gasUrl && this.getSecurityToken());
+      if (!hasLocalConfig && _SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady()) {
+        const relayRes = await _SEC.ServerAuthClient.syncSheetsRelay('ping', {});
+        if (!relayRes.unavailable) return relayRes;
+      }
       if (!this.gasUrl) return { success: false, message: 'Google Apps Script URL is empty' };
       try {
         const token = this.getSecurityToken();
@@ -7106,7 +7141,9 @@
     }
 
     async syncFullDatabase(fullDump) {
-      if (!this.gasUrl) return { success: false, message: 'No Google Apps Script URL set' };
+      const hasLocalConfig = Boolean(this.gasUrl && this.getSecurityToken());
+      const useServerRelay = !hasLocalConfig && Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady());
+      if (!this.gasUrl && !useServerRelay) return { success: false, message: 'No Google Apps Script URL set' };
       try {
         // Sanitize payload to avoid gigantic cell quotas in Google Sheets (e.g. large base64 logo in settings)
         const sanitizedDump = Object.assign({}, fullDump);
@@ -7118,6 +7155,11 @@
           if (sanitizedDump.settings.khqr_image_data && sanitizedDump.settings.khqr_image_data.startsWith('data:image')) {
             sanitizedDump.settings.khqr_image_data = '[Embedded Base64 KHQR: ' + Math.round(sanitizedDump.settings.khqr_image_data.length / 1024) + ' KB]';
           }
+        }
+
+        if (useServerRelay) {
+          const relayRes = await _SEC.ServerAuthClient.syncSheetsRelay('syncDatabase', sanitizedDump);
+          if (!relayRes.unavailable) return relayRes;
         }
 
         const response = await fetch(this.gasUrl, {
@@ -10592,7 +10634,8 @@
         return { success: false, message: 'Live Google Sheets sync is disabled in Demo-Only public mode.' };
       }
       const url = (this.settings.google_apps_script_url || '').trim();
-      if (!url) {
+      const relayReady = Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady());
+      if (!url && !relayReady) {
         this.syncStatus = 'local';
         this.emit('sync:status', { status: 'local' });
         return { success: false, reason: 'NO_URL', message: 'No Google Apps Script URL configured' };
@@ -10635,7 +10678,8 @@
 
     async forceSyncNow() {
       const url = (this.settings.google_apps_script_url || '').trim();
-      if (!url) {
+      const relayReady = Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady());
+      if (!url && !relayReady) {
         return { success: false, message: 'Google Apps Script URL is missing.' };
       }
 
@@ -20112,6 +20156,17 @@
               <span class="badge ${syncBadgeClass}" style="font-size: 12px; padding: 4px 10px;">${syncStatusText}</span>
             </div>
             <div class="card-body">
+              ${_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady() ? `
+                <div style="background: #ecfdf5; border: 1.5px solid #86efac; border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 16px; color: #166534;">
+                  <div style="font-weight: 800; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+                    <span>☁️</span>
+                    <span>${i18n.getLanguage() === 'kh' ? 'Google Sheets Server Relay សកម្មដោយស្វ័យប្រវត្តិ (Cloudflare Encrypted Secrets)' : 'Google Sheets Server Relay Active (Auto-Synced via Cloudflare)'}</span>
+                  </div>
+                  <div style="font-size: 12px; margin-top: 4px;">
+                    ${i18n.getLanguage() === 'kh' ? 'ទិន្នន័យលក់ ទំនិញ ស្តុក និងអតិថិជនត្រូវបានផ្ញើទៅ Google Sheet របស់អ្នកដោយស្វ័យប្រវត្តិ ដោយមិនចាំបាច់បញ្ចូល URL ឬ Token ម្តងទៀតលើម៉ាស៊ីនថ្មីទេ។ ចុច "Test Connection" ឬ "Force Full Sync Now" ដើម្បីសាកល្បងភ្លាមៗ!' : 'Sales, products, stock, and customers sync automatically to your Google Sheet across all devices without typing a URL or token in the browser. Click "Test Connection" or "Force Full Sync Now" below.'}
+                  </div>
+                </div>
+              ` : ''}
               <div style="background-color: var(--primary-50); border: 1px solid var(--primary-200); border-radius: var(--radius-md); padding: 14px; margin-bottom: 20px;">
                 <div style="display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--primary-700); font-size: 13px;">
                   <span>🛡️ Complete Removal & Strict State Mirroring:</span>
@@ -20271,6 +20326,17 @@
               </span>
             </div>
             <div class="card-body">
+              ${_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady() ? `
+                <div style="background: #ecfdf5; border: 1.5px solid #86efac; border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 16px; color: #166534;">
+                  <div style="font-weight: 800; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+                    <span>☁️</span>
+                    <span>${i18n.getLanguage() === 'kh' ? 'Google Sheets Server Relay សកម្មដោយស្វ័យប្រវត្តិ (Cloudflare Encrypted Secrets)' : 'Google Sheets Server Relay Active (Auto-Synced via Cloudflare)'}</span>
+                  </div>
+                  <div style="font-size: 12px; margin-top: 4px;">
+                    ${i18n.getLanguage() === 'kh' ? 'ទិន្នន័យលក់ ទំនិញ ស្តុក និងអតិថិជនត្រូវបានផ្ញើទៅ Google Sheet របស់អ្នកដោយស្វ័យប្រវត្តិ ដោយមិនចាំបាច់បញ្ចូល URL ឬ Token ម្តងទៀតលើម៉ាស៊ីនថ្មីទេ។ ចុច "Test Connection" ឬ "Force Full Sync Now" ដើម្បីសាកល្បងភ្លាមៗ!' : 'Sales, products, stock, and customers sync automatically to your Google Sheet across all devices without typing a URL or token in the browser. Click "Test Connection" or "Force Full Sync Now" below.'}
+                  </div>
+                </div>
+              ` : ''}
               <div style="background-color: var(--primary-50); border: 1px solid var(--primary-200); border-radius: var(--radius-md); padding: 14px; margin-bottom: 20px;">
                 <div style="font-weight: 700; color: var(--primary-700); font-size: 13px; margin-bottom: 4px;">
                   🚀 Instant Group Notification Setup Guide:
@@ -21055,11 +21121,12 @@
         if (btnTest) {
           btnTest.onclick = async () => {
             const url = this.container.querySelector('#set-gas-url-input').value.trim();
-            if (!url) {
+            const relayReady = Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady());
+            if (!url && !relayReady) {
               UIModal.notify('Please enter a Google Apps Script URL first');
               return;
             }
-            store.sheetsRepo.setUrl(url);
+            if (url) store.sheetsRepo.setUrl(url);
             const res = await store.sheetsRepo.testConnection();
             UIModal.notify(res.success ? '✓ Google Sheets API Connection Successful!' : `Connection Failed: ${res.message}`);
           };
