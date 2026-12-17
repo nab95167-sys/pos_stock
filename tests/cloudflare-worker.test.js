@@ -338,6 +338,20 @@ async function run() {
     mod.__setWorkerTestHooks({});
   });
 
+  await test('9. Frontend ServerAuthClient preserves sheetsSyncReady across login & pos-bundle removes stale URL guards', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const root = path.resolve(__dirname, '..');
+    const clientSrc = fs.readFileSync(path.join(root, 'js', 'security', 'server-auth-client.js'), 'utf8');
+    const bundleSrc = fs.readFileSync(path.join(root, 'js', 'pos-bundle.js'), 'utf8');
+    // Must spread previous _statusCache on login/setup/recover so sheetsSyncReady is preserved
+    const spreadMatches = clientSrc.match(/this\._statusCache\s*=\s*\{\s*\.\.\.\(this\._statusCache\s*\|\|\s*\{\}\)/g) || [];
+    assert.ok(spreadMatches.length >= 3, 'ServerAuthClient must preserve prior _statusCache flags in setup, recover, and login');
+    // Must NOT have stale google_apps_script_url guards blocking triggerAutoSync
+    assert.strictEqual(bundleSrc.includes('if (this.settings.google_apps_script_url) this.triggerAutoSync()'), false, 'Must not block triggerAutoSync when using Server Relay');
+    assert.strictEqual(bundleSrc.includes("id=\"btn-force-sync-now\" ${!s.google_apps_script_url ? 'disabled' : ''}"), false, 'Force Full Sync button must stay enabled when Server Relay is active');
+  });
+
   const passed = results.filter(r => r.passed).length;
   const failed = results.filter(r => !r.passed).length;
   console.log(`\n=============================================================`);

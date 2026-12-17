@@ -90,7 +90,7 @@
         body: JSON.stringify({ setupCode, username, name, email, password })
       });
       if (res.ok && res.data && res.data.ok) {
-        this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+        this._statusCache = { ...(this._statusCache || {}), ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
         return { ok: true, user: res.data.user, message: res.data.message };
       }
       return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Super Admin setup failed.' };
@@ -102,7 +102,7 @@
         body: JSON.stringify({ mode: 'recover', recoveryCode, username, name, email, password })
       });
       if (res.ok && res.data && res.data.ok) {
-        this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+        this._statusCache = { ...(this._statusCache || {}), ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
         return { ok: true, user: res.data.user, message: res.data.message };
       }
       return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Super Admin recovery failed.' };
@@ -118,7 +118,7 @@
           return { serverUnavailable: true };
         }
         if (res.ok && res.data.ok && res.data.user) {
-          this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+          this._statusCache = { ...(this._statusCache || {}), ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
           return { ok: true, user: res.data.user };
         }
         return {

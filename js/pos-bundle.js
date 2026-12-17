@@ -2810,7 +2810,7 @@
         body: JSON.stringify({ setupCode, username, name, email, password })
       });
       if (res.ok && res.data && res.data.ok) {
-        this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+        this._statusCache = { ...(this._statusCache || {}), ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
         return { ok: true, user: res.data.user, message: res.data.message };
       }
       return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Super Admin setup failed.' };
@@ -2822,7 +2822,7 @@
         body: JSON.stringify({ mode: 'recover', recoveryCode, username, name, email, password })
       });
       if (res.ok && res.data && res.data.ok) {
-        this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+        this._statusCache = { ...(this._statusCache || {}), ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
         return { ok: true, user: res.data.user, message: res.data.message };
       }
       return { ok: false, status: res.status, error: (res.data && res.data.error) || 'Super Admin recovery failed.' };
@@ -2838,7 +2838,7 @@
           return { serverUnavailable: true };
         }
         if (res.ok && res.data.ok && res.data.user) {
-          this._statusCache = { ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
+          this._statusCache = { ...(this._statusCache || {}), ok: true, serverAuth: true, configured: true, initialized: true, authenticated: true, user: res.data.user };
           return { ok: true, user: res.data.user };
         }
         return {
@@ -4431,6 +4431,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window);
 
 /* === END MODULAR SECURITY CORE === */
+
+
 
 
 
@@ -7156,6 +7158,14 @@
             sanitizedDump.settings.khqr_image_data = '[Embedded Base64 KHQR: ' + Math.round(sanitizedDump.settings.khqr_image_data.length / 1024) + ' KB]';
           }
         }
+        if (Array.isArray(sanitizedDump.products)) {
+          sanitizedDump.products = sanitizedDump.products.map(p => {
+            if (p && typeof p.image_url === 'string' && p.image_url.length > 45000) {
+              return Object.assign({}, p, { image_url: '[Embedded Product Image: ' + Math.round(p.image_url.length / 1024) + ' KB]' });
+            }
+            return p;
+          });
+        }
 
         if (useServerRelay) {
           const relayRes = await _SEC.ServerAuthClient.syncSheetsRelay('syncDatabase', sanitizedDump);
@@ -9156,10 +9166,8 @@
         LANSyncService.broadcast('PAYMENT_RECORDED', { invoiceId: inv.id, amount: actualPayment });
       }
 
-      // Auto-sync payment and updated invoice to Google Sheets
-      if (this.settings.google_apps_script_url) {
-        this.triggerAutoSync().catch(() => {});
-      }
+      // Auto-sync payment and updated invoice to Google Sheets (supports both direct GAS URL & Cloudflare Server Relay)
+      this.triggerAutoSync().catch(() => {});
 
       return { success: true, payment: paymentRecord, invoice: inv };
     }
@@ -9245,7 +9253,7 @@
       else this.coupons.unshift(entry);
       repo.saveCoupons(this.coupons);
       this.emit('coupons:updated', { coupons: this.coupons });
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true, coupon: entry };
     }
 
@@ -9259,7 +9267,7 @@
       this.coupons[idx].updated_at = new Date().toISOString();
       repo.saveCoupons(this.coupons);
       this.emit('coupons:updated', { coupons: this.coupons });
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true, coupon: this.coupons[idx] };
     }
 
@@ -9273,7 +9281,7 @@
       this.coupons.splice(idx, 1);
       repo.saveCoupons(this.coupons);
       this.emit('coupons:updated', { coupons: this.coupons });
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true };
     }
 
@@ -9308,7 +9316,7 @@
       if (typeof LANSyncService !== 'undefined' && LANSyncService.broadcast) {
         LANSyncService.broadcast('PRODUCTION_UPDATED', { invoiceId: inv.id, status: newStatus });
       }
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true, invoice: inv };
     }
 
@@ -9361,7 +9369,7 @@
       this.quotations.unshift(quote);
       repo.saveQuotations(this.quotations);
       this.emit('quotations:updated', { quotations: this.quotations });
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true, quotation: quote };
     }
 
@@ -9392,7 +9400,7 @@
       this.quotations.splice(idx, 1);
       repo.saveQuotations(this.quotations);
       this.emit('quotations:updated', { quotations: this.quotations });
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true };
     }
 
@@ -9438,7 +9446,7 @@
 
       repo.saveExpenses(this.expenses);
       this.emit('expenses:updated', { expenses: this.expenses });
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true, expense: entry };
     }
 
@@ -9448,7 +9456,7 @@
       this.expenses.splice(idx, 1);
       repo.saveExpenses(this.expenses);
       this.emit('expenses:updated', { expenses: this.expenses });
-      if (this.settings.google_apps_script_url) this.triggerAutoSync().catch(() => {});
+      this.triggerAutoSync().catch(() => {});
       return { success: true };
     }
 
@@ -9967,9 +9975,7 @@
         this.emit('inventory:updated', { materials: this.materials });
         this.emit('quotations:updated', { quotations: this.quotations });
 
-        if (this.settings.google_apps_script_url) {
-          this.triggerAutoSync().catch(() => {});
-        }
+        this.triggerAutoSync().catch(() => {});
         this.sendTelegramSaleAlert(invoice);
         return { success: true, invoice };
       } finally {
@@ -10621,9 +10627,10 @@
         LANSyncService.broadcast('SETTINGS_UPDATED', { timestamp: Date.now() });
       }
 
-      // 5. Trigger cloud sync if Google Sheets is configured
-      if (this.settings.google_apps_script_url && this.settings.sync_mode === 'GOOGLE_SHEETS') {
-        this.triggerAutoSync();
+      // 5. Trigger cloud sync if Google Sheets is configured (direct URL or Cloudflare Server Relay)
+      const sheetsRelayReady = Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady());
+      if ((this.settings.google_apps_script_url || sheetsRelayReady) && this.settings.sync_mode === 'GOOGLE_SHEETS') {
+        this.triggerAutoSync().catch(() => {});
       }
 
       return true;
@@ -10933,8 +10940,16 @@
 
       const syncBtn = this.container.querySelector('#btn-header-sync');
       if (syncBtn) {
-        syncBtn.onclick = () => {
-          store.triggerAutoSync();
+        syncBtn.onclick = async () => {
+          const res = await store.triggerAutoSync();
+          if (typeof app !== 'undefined' && app.showToast) {
+            const isKhNow = i18n.getLanguage() === 'kh';
+            if (res && res.success) {
+              app.showToast(isKhNow ? '☁️ Sync ទិន្នន័យទៅ Google Sheets ជោគជ័យ!' : '☁️ Synced POS data to Google Sheets!', 'success');
+            } else {
+              app.showToast(`⚠️ Google Sheets Sync: ${(res && res.message) || 'Failed'}`, 'warning');
+            }
+          }
         };
       }
 
@@ -20231,7 +20246,7 @@
               <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px;">
                 <button class="btn btn-secondary" id="btn-test-gas-connection">🔍 Test Connection</button>
                 <button class="btn btn-primary font-bold" id="btn-save-sync-settings">💾 ${i18n.t('set_save_btn')}</button>
-                <button class="btn btn-outline font-bold" id="btn-force-sync-now" ${!s.google_apps_script_url ? 'disabled' : ''}>
+                <button class="btn btn-outline font-bold" id="btn-force-sync-now" ${(!s.google_apps_script_url && !(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady())) ? 'disabled' : ''}>
                   🔄 Force Full Sync Now
                 </button>
               </div>
@@ -21094,9 +21109,12 @@
               } else {
                 UIModal.notify(isKh ? '✓ បានរក្សាទុកការកំណត់ Google Sheets ដោយជោគជ័យ!' : 'Google Sheets settings saved successfully!');
               }
+              const relayReady = Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady());
               if (gasUrl) {
                 store.sheetsRepo.setUrl(gasUrl);
-                store.triggerAutoSync();
+              }
+              if (gasUrl || (relayReady && syncMode === 'GOOGLE_SHEETS')) {
+                store.triggerAutoSync().catch(() => {});
               }
             } else {
               UIModal.notify('⚠️ Failed to save settings: Please make sure you are logged in as Admin or Super Admin.');
@@ -22842,6 +22860,27 @@
 
       const userName = (user.name || 'User').split('/')[0].trim();
       this.showToast(`សូមស្វាគមន៍ / Welcome, ${userName}!`, 'success');
+
+      // Background initial sync to Google Sheets when Cloudflare Server Relay or GAS URL is configured
+      Promise.resolve().then(async () => {
+        try {
+          if (_SEC && _SEC.ServerAuthClient && typeof _SEC.ServerAuthClient.getStatus === 'function') {
+            await _SEC.ServerAuthClient.getStatus();
+          }
+          const relayReady = Boolean(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isSheetsServerRelayReady());
+          const hasUrl = Boolean(store.settings && String(store.settings.google_apps_script_url || '').trim());
+          if ((relayReady || hasUrl) && store.settings.sync_mode !== 'DISABLED' && store.settings.sync_mode !== 'LOCAL_ONLY') {
+            const syncRes = await store.triggerAutoSync();
+            if (this.header) this.header.render();
+            if (syncRes && syncRes.success) {
+              const isKhNow = i18n.getLanguage() === 'kh';
+              this.showToast(isKhNow ? '☁️ បាន Sync ទិន្នន័យទៅ Google Sheets រួចរាល់!' : '☁️ Synced POS data to Google Sheets!', 'success');
+            } else if (syncRes && syncRes.message && syncRes.reason !== 'NO_URL' && syncRes.reason !== 'LOCAL_MODE') {
+              this.showToast(`⚠️ Google Sheets Sync: ${syncRes.message}`, 'warning');
+            }
+          }
+        } catch (_) {}
+      });
     }
 
     init() {
