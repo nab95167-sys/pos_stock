@@ -169,6 +169,43 @@ function validateNewSecret(secret) {
   return { valid: true };
 }
 
+function isSequentialDigits(s) {
+  if (!/^\d{4,6}$/.test(s)) return false;
+  let asc = true;
+  let desc = true;
+  for (let i = 1; i < s.length; i++) {
+    const prev = s.charCodeAt(i - 1);
+    const cur = s.charCodeAt(i);
+    if (cur !== prev + 1) asc = false;
+    if (cur !== prev - 1) desc = false;
+  }
+  return asc || desc;
+}
+
+/**
+ * Staff credential validation for Admin/Super Admin user management:
+ * - SUPER_ADMIN / ADMIN MUST always use a strong 8+ char password.
+ * - Non-admin staff (CASHIER, MANAGER, ACCOUNTANT, INVENTORY_STAFF) may use either
+ *   a strong 8+ char password OR a non-weak 4–6 digit numeric quick POS PIN.
+ */
+function validateStaffSecret(secret, role = 'CASHIER') {
+  const s = String(secret || '').trim();
+  const normRole = String(role || 'CASHIER').trim().toUpperCase();
+  if (normRole === 'SUPER_ADMIN' || normRole === 'ADMIN') {
+    return validateNewSecret(s);
+  }
+  if (s.length >= 8) {
+    return validateNewSecret(s);
+  }
+  if (/^\d{4,6}$/.test(s)) {
+    if (WEAK_SECRETS.has(s) || /^(.)\1+$/.test(s) || isSequentialDigits(s)) {
+      return { valid: false, error: 'This 4–6 digit PIN is too weak (e.g. 1234, 0000, or sequential digits are blocked). Choose a stronger PIN.' };
+    }
+    return { valid: true };
+  }
+  return { valid: false, error: 'Staff credential must be a 4–6 digit numeric PIN (no weak PINs) or an 8+ character password.' };
+}
+
 function hashPassword(plain) {
   const salt = crypto.randomBytes(16).toString('hex');
   const N = 16384;
@@ -717,6 +754,7 @@ module.exports = {
   validateUsername,
   validateEmail,
   validateNewSecret,
+  validateStaffSecret,
   hashPassword,
   verifyPassword,
   signSession,

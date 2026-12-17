@@ -184,7 +184,8 @@ export async function handler(event) {
         return core.jsonResponse(200, { ok: true, unlocked: true, username: targetUsername });
       }
 
-      const role = String(body.role || 'CASHIER').toUpperCase();
+      let role = String(body.role || 'CASHIER').trim().toUpperCase();
+      if (role === 'STOCK_MANAGER') role = 'INVENTORY_STAFF';
       if (!core.VALID_ROLES.has(role)) {
         return core.jsonResponse(400, { ok: false, error: 'Invalid staff role.' });
       }
@@ -205,9 +206,10 @@ export async function handler(event) {
         }
         let credentialsOrStatusChanged = false;
         if (body.password) {
-          const pwCheck = core.validateNewSecret(body.password);
+          const cleanPw = String(body.password).trim();
+          const pwCheck = core.validateStaffSecret(cleanPw, role);
           if (!pwCheck.valid) return core.jsonResponse(400, { ok: false, error: pwCheck.error });
-          target.password_hash = core.hashPassword(body.password);
+          target.password_hash = core.hashPassword(cleanPw);
           credentialsOrStatusChanged = true;
         }
         target.name = String(body.name || target.name).trim().slice(0, 80);
@@ -240,7 +242,8 @@ export async function handler(event) {
       if (users.some(u => u.username === uCheck.username)) {
         return core.jsonResponse(409, { ok: false, error: 'Username already exists.' });
       }
-      const pwCheck = core.validateNewSecret(body.password);
+      const cleanNewPw = String(body.password || '').trim();
+      const pwCheck = core.validateStaffSecret(cleanNewPw, role);
       if (!pwCheck.valid) return core.jsonResponse(400, { ok: false, error: pwCheck.error });
 
       const newPolicy = core.sanitizeAttemptPolicy(body);
@@ -250,7 +253,7 @@ export async function handler(event) {
         name: String(body.name || uCheck.username).trim().slice(0, 80),
         email: String(body.email || '').trim().slice(0, 120),
         role,
-        password_hash: core.hashPassword(body.password),
+        password_hash: core.hashPassword(cleanNewPw),
         max_login_attempts: newPolicy.maxAttempts,
         lockout_seconds: newPolicy.lockoutSeconds,
         token_version: 1,

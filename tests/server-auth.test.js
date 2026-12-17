@@ -765,6 +765,67 @@ async function run() {
     }
   });
 
+  await test('15. Staff 4–6 digit PIN policy: allows non-weak 4-digit PIN for Cashier/Staff, blocks weak PINs & enforces 8+ chars for Admin/Super Admin', async () => {
+    const saLogin = await authLogin.handler(makeEvent('POST', { username: 'superadmin', password: 'SuperAdminRecovered#2030' }));
+    assert.strictEqual(saLogin.statusCode, 200);
+    const saCookie = extractCookiePair(saLogin.headers['Set-Cookie']);
+
+    // 1. Weak 4-digit PIN (1234 or sequential 2345) rejected even for Cashier
+    const weakPinRes = await authUsers.handler(makeEvent('POST', {
+      username: 'pin_cashier',
+      name: 'Pin Cashier',
+      role: 'CASHIER',
+      password: '1234'
+    }, { cookie: saCookie }));
+    assert.strictEqual(weakPinRes.statusCode, 400);
+
+    const seqPinRes = await authUsers.handler(makeEvent('POST', {
+      username: 'pin_cashier',
+      name: 'Pin Cashier',
+      role: 'CASHIER',
+      password: '2345'
+    }, { cookie: saCookie }));
+    assert.strictEqual(seqPinRes.statusCode, 400);
+
+    // 2. Non-weak 4-digit PIN (4829) accepted for CASHIER and works on /api/auth/login
+    const okPinRes = await authUsers.handler(makeEvent('POST', {
+      username: 'pin_cashier',
+      name: 'Pin Cashier',
+      role: 'CASHIER',
+      password: '4829'
+    }, { cookie: saCookie }));
+    assert.strictEqual(okPinRes.statusCode, 201);
+
+    const pinLogin = await authLogin.handler(makeEvent('POST', {
+      username: 'pin_cashier',
+      password: '4829'
+    }));
+    assert.strictEqual(pinLogin.statusCode, 200);
+
+    // 3. Updating existing approved Google user to also have a 4-digit quick PIN (7391) works!
+    const allUsers = JSON.parse((await authUsers.handler(makeEvent('GET', null, { cookie: saCookie }))).body).users;
+    const googleUser = allUsers.find(u => u.email === 'dara.google@gmail.com');
+    assert.ok(googleUser, 'Approved Google user must appear in GET /api/auth/users');
+    const setPinOnGoogle = await authUsers.handler(makeEvent('POST', {
+      id: googleUser.id,
+      name: googleUser.name,
+      role: 'CASHIER',
+      password: '7391'
+    }, { cookie: saCookie }));
+    assert.strictEqual(setPinOnGoogle.statusCode, 200);
+    const googlePinLogin = await authLogin.handler(makeEvent('POST', { username: googleUser.username, password: '7391' }));
+    assert.strictEqual(googlePinLogin.statusCode, 200);
+
+    // 4. ADMIN role still strictly rejects 4-digit PIN (must be 8+ chars)
+    const adminShortPin = await authUsers.handler(makeEvent('POST', {
+      username: 'shop_admin',
+      name: 'Shop Admin',
+      role: 'ADMIN',
+      password: '4829'
+    }, { cookie: saCookie }));
+    assert.strictEqual(adminShortPin.statusCode, 400);
+  });
+
   // Clean up temporary test store & restore env
   try { if (fs.existsSync(TMP_STORE)) fs.unlinkSync(TMP_STORE); } catch (_) {}
   Object.assign(process.env, ORIG_ENV);

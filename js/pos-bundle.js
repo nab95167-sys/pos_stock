@@ -4447,6 +4447,7 @@
 
 
 
+
 /* ==========================================================================
    CAMBODIA PRINT & FRAME PRO - STANDALONE COMPILATION BUNDLE
    Zero-dependency, runs on file:// and http:// in all modern browsers.
@@ -8074,10 +8075,34 @@
       return { success: true, user: this.users[idx], policy: nextPolicy };
     }
 
+    async syncUsersFromServer() {
+      if (!(_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isServerAuthActive() && typeof _SEC.ServerAuthClient.listUsers === 'function')) {
+        return { ok: false, skipped: true };
+      }
+      const res = await _SEC.ServerAuthClient.listUsers();
+      if (!res || !res.ok || !Array.isArray(res.users)) {
+        return { ok: false, error: (res && res.error) || 'Failed to sync users from server.' };
+      }
+      const prevById = new Map((this.users || []).map(u => [u.id, u]));
+      const prevByUsername = new Map((this.users || []).map(u => [String(u.username || '').toLowerCase(), u]));
+      this.users = res.users.map(su => {
+        const local = prevById.get(su.id) || prevByUsername.get(String(su.username || '').toLowerCase()) || {};
+        return {
+          ...local,
+          ...su,
+          active: su.active !== false
+        };
+      });
+      repo.saveUsers(this.users);
+      this.emit('users:updated', { users: this.users });
+      return { ok: true, users: this.users, pendingRegistrations: res.pendingRegistrations || [] };
+    }
+
     async saveUser(userData) {
       if (!AuthService.hasPermission('MANAGE_USERS')) return { success: false, reason: 'UNAUTHORIZED' };
       const isNew = !userData.id;
       const now = new Date().toISOString();
+      const prevUsersSnapshot = this.users.map(u => ({ ...u }));
 
       if (isNew) {
         const strength = _SEC.CryptoAuthService.validateNewCredential(userData.pin, userData.role || 'CASHIER');
@@ -8173,6 +8198,7 @@
             password: (userData.pin && String(userData.pin).trim()) ? String(userData.pin).trim() : undefined
           });
           if (!srvSave.serverUnavailable && !srvSave.ok) {
+            this.users = prevUsersSnapshot;
             return { success: false, reason: 'SERVER_SAVE_FAILED', message: srvSave.error || 'Server rejected staff update.' };
           }
           if (srvSave.ok && srvSave.user && srvSave.user.id) {
@@ -13682,12 +13708,14 @@
       const isKh = i18n.getLanguage() === 'kh';
 
       let list = [];
+      let activeStaffUsers = Array.isArray(store.users) ? store.users : [];
       let serverBacked = false;
       if (_SEC && _SEC.ServerAuthClient && _SEC.ServerAuthClient.isServerAuthActive()) {
-        const res = await _SEC.ServerAuthClient.listUsers();
+        const res = await store.syncUsersFromServer();
         if (res && res.ok) {
           serverBacked = true;
           list = Array.isArray(res.pendingRegistrations) ? res.pendingRegistrations : [];
+          activeStaffUsers = Array.isArray(res.users) ? res.users : store.users;
         }
       }
       if (!serverBacked) {
@@ -13778,6 +13806,50 @@
             </div>
           ` : ''}
 
+          <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-color);">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;">
+              <div style="font-weight: 800; font-size: 13.5px; color: var(--text-main); display: flex; align-items: center; gap: 8px;">
+                <span>👥 ${isKh ? 'បញ្ជីគណនីបុគ្គលិកដែលបានអនុម័ត (Approved & Active Users)' : 'Approved & Active Staff Accounts'}</span>
+                <span class="badge badge-primary" style="font-size: 11px;">${activeStaffUsers.length}</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-dash-manage-staff">
+                ⚙️ ${isKh ? 'គ្រប់គ្រងបុគ្គលិក & កូដ PIN' : 'Manage Staff & PINs'} →
+              </button>
+            </div>
+            <div class="table-container" style="border-radius: 10px; overflow-x: auto;">
+              <table class="app-table">
+                <thead>
+                  <tr>
+                    <th>${isKh ? 'ឈ្មោះ (Staff)' : 'Staff'}</th>
+                    <th>${isKh ? 'អ៊ីមែល (Email)' : 'Email'}</th>
+                    <th>${isKh ? 'តួនាទី (Role)' : 'Role'}</th>
+                    <th>${isKh ? 'វិធីចូល (Login)' : 'Login Method'}</th>
+                    <th>${isKh ? 'ស្ថានភាព' : 'Status'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${activeStaffUsers.length === 0 ? `
+                    <tr><td colspan="5" style="text-align:center; padding: 14px; color: var(--text-muted);">${isKh ? 'មិនទាន់មានគណនីបុគ្គលិកទេ។' : 'No staff accounts found.'}</td></tr>
+                  ` : activeStaffUsers.map(u => {
+                    const isG = u.auth_provider === 'google';
+                    return `
+                      <tr>
+                        <td>
+                          <div class="font-bold" style="color: var(--text-main);">${SecurityUtil.escapeHtml(u.name || u.username)}</div>
+                          <div style="font-size: 11.5px; color: var(--text-muted);">@${SecurityUtil.escapeHtml(u.username)}</div>
+                        </td>
+                        <td style="font-size: 12.5px;">${u.email ? SecurityUtil.escapeHtml(u.email) : '<span style="color:var(--text-muted);">—</span>'}</td>
+                        <td><span class="badge ${u.role === 'SUPER_ADMIN' ? 'badge-primary' : u.role === 'ADMIN' ? 'badge-info' : 'badge-success'}" style="font-size: 11px;">${SecurityUtil.escapeHtml(u.role)}</span></td>
+                        <td><span class="badge ${isG ? 'badge-info' : 'badge-neutral'}" style="font-size: 11px;">${isG ? '🔵 Google Mail' : '🔐 Password / PIN'}</span></td>
+                        <td><span class="badge ${u.active !== false ? 'badge-success' : 'badge-danger'}" style="font-size: 11px;">${u.active !== false ? (isKh ? 'សកម្ម' : 'Active') : (isKh ? 'បិទ' : 'Disabled')}</span></td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           ${recentReviewed.length > 0 ? `
             <details style="margin-top: 10px; font-size: 12px; color: var(--text-muted);">
               <summary style="cursor: pointer; font-weight: 600;">${isKh ? `ប្រវត្តិអនុម័ត/បដិសេធថ្មីៗ (${recentReviewed.length})` : `Recent approval history (${recentReviewed.length})`}</summary>
@@ -13798,6 +13870,16 @@
       if (btnRefresh) {
         btnRefresh.onclick = () => this.loadPendingRegistrationsPanel();
       }
+      const btnManageStaff = host.querySelector('#btn-dash-manage-staff');
+      if (btnManageStaff) {
+        btnManageStaff.onclick = () => {
+          if (typeof app !== 'undefined' && app.views && app.views.settings) {
+            app.views.settings.activeTab = 'users';
+            app.views.settings._lastServerUsersSync = 0;
+          }
+          this.onNavigate('settings');
+        };
+      }
 
       host.querySelectorAll('.btn-dash-approve-reg').forEach(btn => {
         btn.onclick = async () => {
@@ -13817,6 +13899,8 @@
               const exIdx = store.users.findIndex(u => u.id === res.user.id || u.username === res.user.username);
               if (exIdx === -1) store.users.push({ ...res.user });
               else store.users[exIdx] = { ...store.users[exIdx], ...res.user };
+              repo.saveUsers(store.users);
+              store.emit('users:updated', { users: store.users });
             }
             if (app && app.showToast) {
               app.showToast(
@@ -19618,12 +19702,17 @@
           <div style="display: flex; flex-direction: column; gap: 20px; max-width: 900px;">
             <div class="card">
               <div class="card-header">
-                <div class="card-title">👥 ${i18n.t('user_mgmt_title')}</div>
-                ${isSuperAdmin ? `
-                  <button class="btn btn-primary btn-sm" id="btn-add-staff-account">
-                    <span>${i18n.t('btn_add_user')}</span>
+                <div class="card-title">👥 ${i18n.t('user_mgmt_title')} <span class="badge badge-primary" style="margin-left: 6px; font-size: 11px;">${users.length}</span></div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-refresh-server-users">
+                    🔄 ${i18n.getLanguage() === 'kh' ? 'ទាញបញ្ជីថ្មី' : 'Refresh List'}
                   </button>
-                ` : ''}
+                  ${isSuperAdmin ? `
+                    <button class="btn btn-primary btn-sm" id="btn-add-staff-account">
+                      <span>${i18n.t('btn_add_user')}</span>
+                    </button>
+                  ` : ''}
+                </div>
               </div>
               <div class="card-body">
                 <div class="table-container" style="border: none;">
@@ -19670,7 +19759,7 @@
                           </td>
                           <td>
                             <span class="badge badge-neutral" style="font-family: monospace;">
-                              ${u.pin_hash && u.pin_hash.startsWith('pbkdf2_sha256$') ? '🔒 PBKDF2-SHA256' : (u.pin_hash ? '⚠️ Legacy SHA-256' : '●●●●')}
+                              ${u.auth_provider === 'google' ? '🔵 Google Mail' : (u.pin_hash && u.pin_hash.startsWith('pbkdf2_sha256$') ? '🔒 PBKDF2-SHA256' : (u.pin_hash ? '⚠️ Legacy SHA-256' : '🔐 Server Scrypt'))}
                             </span>
                             <div style="margin-top: 4px; display: flex; flex-direction: column; gap: 3px;">
                               <div>
@@ -20651,6 +20740,31 @@
         });
       }
 
+      if (this.activeTab === 'users') {
+        const refreshUsersBtn = this.container.querySelector('#btn-refresh-server-users');
+        if (refreshUsersBtn) {
+          refreshUsersBtn.onclick = async () => {
+            refreshUsersBtn.disabled = true;
+            this._lastServerUsersSync = Date.now();
+            const r = await store.syncUsersFromServer();
+            refreshUsersBtn.disabled = false;
+            if (r && r.ok) {
+              this.render();
+            }
+          };
+        }
+        // Automatically pull live approved/server users when opening Settings -> Users
+        const nowSync = Date.now();
+        if (!this._lastServerUsersSync || (nowSync - this._lastServerUsersSync) > 5000) {
+          this._lastServerUsersSync = nowSync;
+          store.syncUsersFromServer().then(r => {
+            if (r && r.ok && this.activeTab === 'users') {
+              this.render();
+            }
+          }).catch(() => {});
+        }
+      }
+
       if (this.activeTab === 'users' && isSuperAdmin) {
         const addBtn = this.container.querySelector('#btn-add-staff-account');
         if (addBtn) addBtn.onclick = () => this.showUserModal();
@@ -21226,22 +21340,27 @@
               <select class="form-select" id="um-role">
                 <option value="SUPER_ADMIN" ${existingUser && existingUser.role === 'SUPER_ADMIN' ? 'selected' : ''}>Super Admin (Full System Control)</option>
                 <option value="ADMIN" ${existingUser && existingUser.role === 'ADMIN' ? 'selected' : ''}>Admin (Shop Management)</option>
-                <option value="CASHIER" ${existingUser && existingUser.role === 'CASHIER' ? 'selected' : ''}>Cashier (POS & Invoices)</option>
-                <option value="STOCK_MANAGER" ${existingUser && existingUser.role === 'STOCK_MANAGER' ? 'selected' : ''}>Stock Manager (Inventory & Catalog)</option>
+                <option value="MANAGER" ${existingUser && existingUser.role === 'MANAGER' ? 'selected' : ''}>Manager (Shift &amp; Approval)</option>
+                <option value="CASHIER" ${!existingUser || existingUser.role === 'CASHIER' ? 'selected' : ''}>Cashier (POS &amp; Invoices)</option>
+                <option value="ACCOUNTANT" ${existingUser && existingUser.role === 'ACCOUNTANT' ? 'selected' : ''}>Accountant (Reports &amp; Finance)</option>
+                <option value="INVENTORY_STAFF" ${existingUser && (existingUser.role === 'INVENTORY_STAFF' || existingUser.role === 'STOCK_MANAGER') ? 'selected' : ''}>Inventory Staff (Stock &amp; Catalog)</option>
               </select>
             </div>
 
             <div class="form-group">
-              <label class="form-label">
-                <span>${i18n.t('user_pin')} (4-6 Digits)</span>
-                ${!isNew ? '<span class="text-xs text-muted">Leave blank to keep existing PIN</span>' : ''}
+              <label class="form-label" style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span id="um-pin-label">${i18n.getLanguage() === 'kh' ? 'កូដ PIN (៤–៦ ខ្ទង់) ឬ ពាក្យសម្ងាត់ (៨+ តួ)' : 'Staff PIN (4–6 digits) or Password (8+ chars)'}</span>
+                ${!isNew ? `<span class="text-xs text-muted">${i18n.getLanguage() === 'kh' ? 'ទុកទទេបើមិនចង់ប្តូរ' : 'Leave blank to keep existing'}</span>` : ''}
               </label>
-              <input type="password" maxlength="6" class="form-input font-bold text-lg" id="um-pin" placeholder="••••">
+              <input type="password" maxlength="128" class="form-input font-bold text-lg" id="um-pin" placeholder="${i18n.getLanguage() === 'kh' ? 'ឧ. 4829 ឬ ពាក្យសម្ងាត់ ៨+ តួអក្សរ' : 'e.g. 4829 (Staff PIN) or 8+ char password'}">
+              <div class="text-xs text-muted" id="um-pin-hint" style="margin-top: 4px;">
+                ${i18n.getLanguage() === 'kh' ? '💡 បុគ្គលិកធម្មតាអាចប្រើ PIN ៤–៦ ខ្ទង់ (ហាម 1234/0000) ឬ Password ៨+ តួ។ Admin/Super Admin ត្រូវតែប្រើ Password ៨+ តួអក្សរ។' : '💡 Staff roles accept a 4–6 digit PIN (no weak PINs like 1234/0000) or 8+ char password. Admin/Super Admin require 8+ characters.'}
+              </div>
             </div>
 
             <div class="form-group">
               <label class="form-label">${i18n.t('user_pin_confirm')}</label>
-              <input type="password" maxlength="6" class="form-input font-bold text-lg" id="um-pin-confirm" placeholder="••••">
+              <input type="password" maxlength="128" class="form-input font-bold text-lg" id="um-pin-confirm" placeholder="••••••••">
             </div>
 
             <div style="margin-top: 14px; padding: 12px; border-radius: var(--radius-md); background: var(--bg-surface-alt); border: 1px solid var(--border-color);">
@@ -21315,6 +21434,26 @@
 
         if (isNew && (!pin || pin.length < 4)) {
           UIModal.notify(i18n.t('val_pin_length'));
+          return;
+        }
+
+        if (pin !== '' && (role === 'SUPER_ADMIN' || role === 'ADMIN') && pin.length < 8) {
+          UIModal.notify(
+            i18n.getLanguage() === 'kh'
+              ? '⚠️ គណនី Admin / Super Admin ត្រូវតែប្រើពាក្យសម្ងាត់យ៉ាងតិច ៨ តួអក្សរឡើងទៅ!'
+              : '⚠️ Admin / Super Admin accounts require a strong password of at least 8 characters.',
+            { type: 'error' }
+          );
+          return;
+        }
+
+        if (pin !== '' && role !== 'SUPER_ADMIN' && role !== 'ADMIN' && !/^\d{4,6}$/.test(pin) && pin.length < 8) {
+          UIModal.notify(
+            i18n.getLanguage() === 'kh'
+              ? '⚠️ សម្រាប់បុគ្គលិក សូមប្រើលេខកូដ PIN ៤–៦ ខ្ទង់ (ឧ. 4829) ឬ ពាក្យសម្ងាត់យ៉ាងតិច ៨ តួអក្សរ!'
+              : '⚠️ For staff accounts, enter either a 4–6 digit numeric PIN (e.g. 4829) or an 8+ character password.',
+            { type: 'error' }
+          );
           return;
         }
 
