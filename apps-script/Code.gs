@@ -193,7 +193,13 @@ function doPost(e) {
         return createJsonResponse({ ok: true, success: true, channel: 'google_apps_script_mail' });
       } catch (mailErr) {
         console.error('Apps Script sendEmail error:', mailErr);
-        return createJsonResponse({ ok: false, success: false, code: 500, message: 'Failed to send reset email via Google Apps Script.' });
+        var errText = String(mailErr && mailErr.message ? mailErr.message : mailErr || '');
+        var safeMsg = /permission|auth/i.test(errText)
+          ? 'Mail permission not granted yet. In Apps Script, run authorizeMailPermission() once and click Allow.'
+          : (/quota|limit/i.test(errText)
+            ? 'Daily Gmail quota reached in Google Apps Script.'
+            : 'Failed to send reset email via Google Apps Script.');
+        return createJsonResponse({ ok: false, success: false, code: 500, message: safeMsg });
       }
     }
 
@@ -729,4 +735,14 @@ function setupAllTabs() {
   });
 
   SpreadsheetApp.getUi().alert('All POS Tabs Initialized Successfully!');
+}
+
+/**
+ * Run this function ONCE from the Apps Script Editor (Run -> authorizeMailPermission)
+ * to grant Gmail MailApp permission for free Email OTP password reset delivery.
+ */
+function authorizeMailPermission() {
+  var remaining = MailApp.getRemainingDailyQuota();
+  Logger.log('Gmail MailApp permission active! Remaining daily quota: ' + remaining);
+  return { ok: true, remainingDailyQuota: remaining };
 }

@@ -1529,22 +1529,23 @@ async function handleAuthReset(request, env) {
     ].filter(Boolean).join('\n');
 
     const deliveredChannels = [];
-    let emailErr = '';
+    const emailErrors = [];
     if (wantEmail && hasAnyEmail && targetEmail) {
       let sent = false;
       if (hasResend && !sent) {
         const r = await dispatchResendEmail(env, { toEmail: targetEmail, subject, text: plainText, html: emailHtml });
-        if (r.ok) { deliveredChannels.push('email'); sent = true; } else if (r.detail) emailErr = `Resend: ${r.detail}`;
+        if (r.ok) { deliveredChannels.push('email'); sent = true; } else if (r.detail) emailErrors.push(`Resend: ${r.detail}`);
       }
       if (hasBrevo && !sent) {
         const b = await dispatchBrevoEmail(env, { toEmail: targetEmail, subject, text: plainText, html: emailHtml });
-        if (b.ok) { deliveredChannels.push('email'); sent = true; } else if (b.detail) emailErr = `Brevo: ${b.detail}`;
+        if (b.ok) { deliveredChannels.push('email'); sent = true; } else if (b.detail) emailErrors.push(`Brevo: ${b.detail}`);
       }
       if (hasGas && !sent) {
         const g = await dispatchGasEmail(env, { toEmail: targetEmail, subject, text: plainText, html: emailHtml, accountLabel });
-        if (g.ok) { deliveredChannels.push('google_sheets_email'); sent = true; } else if (g.detail) emailErr = `Apps Script Mail: ${g.detail}`;
+        if (g.ok) { deliveredChannels.push('google_sheets_email'); sent = true; } else if (g.detail) emailErrors.push(`Apps Script Mail: ${g.detail}`);
       }
     }
+    const emailErr = emailErrors.join(' | ');
 
     let tgRes = { ok: false, detail: '' };
     if (wantTelegram && hasTg) {
